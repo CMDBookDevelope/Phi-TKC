@@ -13,10 +13,15 @@ en:
     language:
       label: "Language"
       hint: "The app reloads after switching languages"
+    logging:
+      label: "Write diagnostic log"
+      help: "Turning logging off keeps the existing file."
+      failed: "File logging: {error}"
     server:
       label: "Render server"
       host: "Bind address"
       port: "Port"
+      invalidPort: "Port must be a whole number from 0 to 65535."
       start: "Start server"
       stop: "Stop server"
       running: "Running on {url}"
@@ -91,10 +96,15 @@ zh-CN:
     language:
       label: "语言"
       hint: "切换语言后应用会自动重新加载"
+    logging:
+      label: "写入诊断日志"
+      help: "关闭日志后保留已有文件。"
+      failed: "文件日志：{error}"
     server:
       label: "渲染服务器"
       host: "监听地址"
       port: "端口"
+      invalidPort: "端口必须是 0 到 65535 之间的整数。"
       start: "启动服务器"
       stop: "停止服务器"
       running: "运行中：{url}"
@@ -167,8 +177,10 @@ import { open as openUrl } from '@tauri-apps/plugin-shell';
 import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 
 defineOptions({ name: 'SettingsPanel' });
-import { RULES as rules, toast, toastError, changeLocale } from './common';
-import { mainColor, bgColor, subColor } from './colorStore';
+import { RULES as rules, toast, toastError } from './common';
+import { i18n } from './i18n';
+import { getSetting, saveSettings } from './settingsStore';
+import { mainColor, bgColor, subColor, setThemeColors } from './colorStore';
 import { isAndroid, isMobile } from './platform';
 import { OptionSelect, OptionSwitch, OptionTextField } from '@/components/optionControls';
 import PlatformColorPicker from './components/PlatformColorPicker.vue';
@@ -184,17 +196,25 @@ const LANGUAGES = [
   { value: 'en', title: 'English' },
   { value: 'zh-CN', title: '简体中文' },
 ];
-const storedLocale = localStorage.getItem('locale');
-const currentLocale = ref(storedLocale === 'en' || storedLocale === 'zh-CN' ? storedLocale : storedLocale === 'zh-TW' ? 'zh-CN' : 'en');
+const currentLocale = ref<string>(i18n.global.locale.value);
+const savingLocale = ref(false);
 
-function applyLocale(value: string) {
-  changeLocale(value);
-  // Several labels are resolved once during setup (render list, preset names, moment
-  // locale); a reload guarantees every view picks up the new language.
-  window.location.reload();
+async function applyLocale(value: string) {
+  savingLocale.value = true;
+  try {
+    await saveSettings({ locale: value });
+    // Labels resolved during setup also need to pick up the new language.
+    window.location.reload();
+  } catch (error) {
+    currentLocale.value = i18n.global.locale.value;
+    toastError(error);
+  } finally {
+    savingLocale.value = false;
+  }
 }
 
-const outputPath = ref<string>(localStorage.getItem('outputPath') || '');
+const outputPath = ref<string>(getSetting('outputPath') || '');
+const savingOutputPath = ref(false);
 const selectedInfo = ref<string | null>(null);
 
 const selectingBackground = ref(false);
@@ -216,14 +236,21 @@ async function selectFolder() {
   }
 }
 
-function saveOutputPath() {
+async function saveOutputPath() {
   // non_empty returns `true` when valid and an error *string* otherwise — both truthy, so compare explicitly.
   if (rules.non_empty(outputPath.value) !== true) {
     toast(t('settings.warning.empty'), 'warning');
     return;
   }
-  localStorage.setItem('outputPath', outputPath.value);
-  toast(t('settings.saved'), 'success');
+  savingOutputPath.value = true;
+  try {
+    await saveSettings({ outputPath: outputPath.value });
+    toast(t('settings.saved'), 'success');
+  } catch (error) {
+    toastError(error);
+  } finally {
+    savingOutputPath.value = false;
+  }
 }
 
 async function copyPath() {
@@ -236,10 +263,17 @@ async function copyPath() {
   }
 }
 
-function clearPath() {
-  outputPath.value = '';
-  selectedInfo.value = null;
-  localStorage.removeItem('outputPath');
+async function clearPath() {
+  savingOutputPath.value = true;
+  try {
+    await saveSettings({ outputPath: null });
+    outputPath.value = '';
+    selectedInfo.value = null;
+  } catch (error) {
+    toastError(error);
+  } finally {
+    savingOutputPath.value = false;
+  }
 }
 
 async function selectBackground() {
@@ -296,12 +330,13 @@ watch(subColor, (color) => { tempSubColor.value = color; });
 let colorEditVersion = 0;
 watch([tempMainColor, tempBgColor, tempSubColor], () => { colorEditVersion++; }, { flush: 'sync' });
 
-function saveColor(colorKey: 'mainColor' | 'bgColor' | 'subColor', value: string) {
-  localStorage.setItem(colorKey, value);
-  if (colorKey === 'mainColor') mainColor.value = value;
-  else if (colorKey === 'bgColor') bgColor.value = value;
-  else subColor.value = value;
-  toast(t('settings.colors.saved'), 'success');
+async function saveColor(colorKey: 'mainColor' | 'bgColor' | 'subColor', value: string) {
+  try {
+    await setThemeColors({ [colorKey]: value });
+    toast(t('settings.colors.saved'), 'success');
+  } catch (error) {
+    toastError(error);
+  }
 }
 
 function confirmColor(type: 'main' | 'bg' | 'sub') {
@@ -318,9 +353,11 @@ async function useWallpaperColor(type: ThemeColor | 'all' = 'all') {
   try {
     const colors = await extractThemeColors(source, bgColor.value, type === 'all');
     if (editVersion !== colorEditVersion || source !== backgroundUrl.value) return;
-    if (type === 'all' || type === 'main') mainColor.value = tempMainColor.value = colors.main;
-    if (type === 'all' || type === 'bg') bgColor.value = tempBgColor.value = colors.bg;
-    if (type === 'all' || type === 'sub') subColor.value = tempSubColor.value = colors.sub;
+    await setThemeColors({
+      ...((type === 'all' || type === 'main') && { mainColor: colors.main }),
+      ...((type === 'all' || type === 'bg') && { bgColor: colors.bg }),
+      ...((type === 'all' || type === 'sub') && { subColor: colors.sub }),
+    });
     toast(t('settings.colors.saved'), 'success');
   } catch (error) {
     console.error('Wallpaper color extraction failed', error);
@@ -333,8 +370,8 @@ async function useWallpaperColor(type: ThemeColor | 'all' = 'all') {
 // ===== Render server (desktop) =====
 // Started in-process by Tauri: the HTTP handler only queues jobs and spawns the
 // same `render` child the GUI task queue uses.
-const serverHost = ref(localStorage.getItem('serverHost') || '0.0.0.0');
-const serverPort = ref(Number(localStorage.getItem('serverPort')) || 6787);
+const serverHost = ref(getSetting('serverHost') || '0.0.0.0');
+const serverPort = ref(getSetting('serverPort') ?? 6787);
 const serverRunning = ref(false);
 const serverBusy = ref(false);
 const serverError = ref('');
@@ -361,11 +398,12 @@ async function startServer() {
   serverBusy.value = true;
   serverError.value = '';
   try {
-    localStorage.setItem('serverHost', serverHost.value);
-    localStorage.setItem('serverPort', String(serverPort.value));
+    const port = Number(serverPort.value);
+    if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(t('settings.server.invalidPort'));
+    await saveSettings({ serverHost: serverHost.value, serverPort: port });
     const status = (await invoke('start_render_server', {
       host: serverHost.value,
-      port: Number(serverPort.value),
+      port,
     })) as { running: boolean; port: number };
     serverRunning.value = status.running;
     serverPort.value = status.port;
@@ -408,8 +446,8 @@ async function copyServerUrl() {
 }
 
 // ===== Remote renderer (mobile) =====
-const remoteAddress = ref(localStorage.getItem('remoteRenderer') || '192.168.1.10:6787');
-const remoteConnected = ref(localStorage.getItem('remoteConnected') === '1');
+const remoteAddress = ref(getSetting('remoteRenderer') || '192.168.1.10:6787');
+const remoteConnected = ref(getSetting('remoteConnected') ?? false);
 const remoteBusy = ref(false);
 const remoteVersion = ref('');
 const remoteError = ref('');
@@ -568,12 +606,61 @@ async function openRemoteWebUI() {
   }
 }
 
+type LoggingStatus = { enabled: boolean; path: string; startupError: string | null };
+const loggingStatus = ref<LoggingStatus>();
+const loggingChecked = ref(false);
+const loggingBusy = ref(false);
+const loggingError = ref('');
+
+async function refreshLoggingStatus() {
+  try {
+    loggingStatus.value = await invoke<LoggingStatus>('desktop_logging_status');
+    loggingChecked.value = loggingStatus.value.enabled;
+  } catch (error) {
+    loggingError.value = String(error);
+  }
+}
+
+async function toggleLogging(enabled: boolean | null) {
+  if (loggingBusy.value || enabled === null) return;
+  loggingBusy.value = true;
+  loggingError.value = '';
+  loggingChecked.value = enabled;
+  try {
+    loggingStatus.value = await invoke<LoggingStatus>('desktop_set_logging', { enabled });
+    loggingChecked.value = loggingStatus.value.enabled;
+  } catch (error) {
+    loggingChecked.value = loggingStatus.value?.enabled ?? false;
+    loggingError.value = String(error);
+  } finally {
+    loggingBusy.value = false;
+  }
+}
+
+const autoColorChecked = ref(autoColorOnRefresh.value);
+const savingAutoColor = ref(false);
+async function setAutoColor(value: boolean | null) {
+  if (value === null || savingAutoColor.value) return;
+  savingAutoColor.value = true;
+  autoColorChecked.value = value;
+  try {
+    await saveSettings({ autoColorOnRefresh: value });
+    autoColorOnRefresh.value = value;
+  } catch (error) {
+    autoColorChecked.value = autoColorOnRefresh.value;
+    toastError(error);
+  } finally {
+    savingAutoColor.value = false;
+  }
+}
+
 onMounted(() => {
   if (mobile) {
     // Only reconnects automatically if the user was connected before.
     if (remoteConnected.value && remoteAddress.value) void connectRemote();
   } else {
-    refreshServer();
+    void refreshServer();
+    void refreshLoggingStatus();
   }
 });
 
@@ -598,7 +685,23 @@ onUnmounted(stopWatching);
           :hide-details="android ? undefined : 'auto'"
           density="compact"
           variant="outlined"
+          :disabled="savingLocale"
           @update:model-value="applyLocale" />
+      </div>
+
+      <!-- Local diagnostics (desktop only). -->
+      <div v-if="!mobile" class="md3-card glass fluent-glass" v-glass>
+        <OptionSwitch
+          :model-value="loggingChecked"
+          :label="t('settings.logging.label')"
+          :disabled="loggingBusy || !loggingStatus"
+          hide-details
+          @update:model-value="toggleLogging" />
+        <p v-if="loggingStatus?.path" class="server-status">{{ loggingStatus.path }}</p>
+        <p class="server-status">{{ t('settings.logging.help') }}</p>
+        <p v-if="loggingError || loggingStatus?.startupError" class="server-status bad" role="status">
+          {{ t('settings.logging.failed', { error: loggingError || loggingStatus?.startupError }) }}
+        </p>
       </div>
 
       <!-- Render server: desktop only (phones cannot host renders) -->
@@ -716,14 +819,14 @@ onUnmounted(stopWatching);
             <v-icon icon="mdi-folder-outline" size="18" class="mr-1" />
             <span>{{ t('settings.selectFolder') }}</span>
           </v-btn>
-          <v-btn color="primary" @click="saveOutputPath">
+          <v-btn color="primary" :loading="savingOutputPath" @click="saveOutputPath">
             <v-icon icon="mdi-content-save-outline" size="18" class="mr-1" />
             <span>{{ t('settings.save') }}</span>
           </v-btn>
           <v-btn variant="text" :disabled="!outputPath" :title="t('settings.copy')" @click="copyPath">
             <v-icon icon="mdi-content-copy" size="18" />
           </v-btn>
-          <v-btn variant="text" :disabled="!outputPath" :title="t('settings.clear')" @click="clearPath">
+          <v-btn variant="text" :disabled="!outputPath || savingOutputPath" :title="t('settings.clear')" @click="clearPath">
             <v-icon icon="mdi-close" size="18" />
           </v-btn>
         </div>
@@ -754,8 +857,9 @@ onUnmounted(stopWatching);
             <v-icon icon="mdi-close" size="18" />
           </v-btn>
         </div>
-        <OptionSwitch v-model="autoColorOnRefresh" :label="t('settings.background.autoColorOnRefresh')"
-          :disabled="backgroundControlsBusy" color="primary" hide-details class="mt-2" />
+        <OptionSwitch :model-value="autoColorChecked" :label="t('settings.background.autoColorOnRefresh')"
+          :disabled="backgroundControlsBusy || savingAutoColor" color="primary" hide-details class="mt-2"
+          @update:model-value="setAutoColor" />
       </div>
 
       <!-- Theme colours -->

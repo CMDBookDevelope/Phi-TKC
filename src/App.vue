@@ -26,7 +26,7 @@ import { useTheme } from 'vuetify';
 import ToastHost from './components/ToastHost.vue';
 import RenderSteps from './components/RenderSteps.vue';
 
-import { mainColor, bgColor, subColor, loadCustomColors } from './colorStore';
+import { mainColor, bgColor, subColor } from './colorStore';
 import { routeComponent, renderStepIndex } from './appState';
 import { isAndroid, isMobile } from './platform';
 import { API_BACKGROUND_URL, backgroundUrl, initializeBackground, refreshApiBackground, fixCurrentBackground } from './background';
@@ -165,8 +165,6 @@ function applyThemeColors() {
 
 // ===== Lifecycle =====
 onMounted(() => {
-  loadCustomColors();
-
   void initializeBackground();
   if (mobile) window.addEventListener('resize', updateMobileInsets, { passive: true });
 });

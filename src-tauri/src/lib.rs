@@ -10,6 +10,12 @@ mod common;
 mod chart_archive;
 mod gpu_info;
 mod encoder_probe;
+#[cfg(desktop)]
+mod desktop_commands;
+#[cfg(desktop)]
+pub mod desktop_diagnostics;
+#[cfg(desktop)]
+mod desktop_storage;
 pub mod ipc;
 pub mod logger;
 mod preview;
@@ -81,7 +87,7 @@ use std::{
     collections::HashMap,
     fs::File,
     future::Future,
-    io::{BufRead, BufReader, BufWriter},
+    io::{BufRead, BufReader},
     ops::DerefMut,
     path::{Path, PathBuf},
     process::Stdio,
@@ -224,6 +230,16 @@ pub async fn run() -> Result<()> {
             get_presets,
             add_preset,
             remove_preset,
+            #[cfg(desktop)]
+            desktop_commands::desktop_load_settings,
+            #[cfg(desktop)]
+            desktop_commands::desktop_write_settings,
+            #[cfg(desktop)]
+            desktop_commands::desktop_logging_status,
+            #[cfg(desktop)]
+            desktop_commands::desktop_set_logging,
+            #[cfg(desktop)]
+            desktop_commands::desktop_report_ui_error,
             set_rpe_dir,
             unset_rpe_dir,
             get_rpe_charts,
@@ -337,7 +353,12 @@ pub async fn run() -> Result<()> {
         bail!("资源目录未找到或缺少必要文件，请检查安装路径");
     }
 
-    app.run(|_, _| {});
+    app.run(|_, _event| {
+        #[cfg(target_os = "macos")]
+        if matches!(_event, tauri::RunEvent::Exit) {
+            desktop_diagnostics::mark_expected_exit();
+        }
+    });
 
     Ok(())
 }
@@ -358,6 +379,8 @@ fn is_the_only_instance() -> bool {
 
 #[tauri::command]
 fn exit_program() {
+    #[cfg(target_os = "macos")]
+    desktop_diagnostics::mark_expected_exit();
     std::process::exit(0);
 }
 
@@ -608,11 +631,9 @@ async fn batch_add_tasks(
 ) -> Result<(), InvokeError> {
     prepare_platform_assets(app, true).await?;
     wrap_async(async move {
+        let presets = get_presets().await.map_err(|e| anyhow::anyhow!("Failed to get presets: {:?}", e))?;
         for (path, preset_name, output_path) in tasks {
-            let mut presets = get_presets().await.map_err(|e| anyhow::anyhow!("Failed to get presets: {:?}", e))?;
-            let config = presets.remove(&preset_name).unwrap_or_else(|| {
-                create_default_render_config()
-            });
+            let config = presets.get(&preset_name).cloned().unwrap_or_else(create_default_render_config);
             let params = RenderParams {
                 path: localize_chart_path(Path::new(&path))?,
                 config,
@@ -675,6 +696,13 @@ fn open_respack_folder() -> Result<(), InvokeError> {
     .map_err(InvokeError::from_anyhow)
 }
 
+#[cfg(desktop)]
+fn desktop_legacy_config_dir() -> Result<&'static Path, InvokeError> {
+    CONFIG_DIR.get().map(PathBuf::as_path)
+        .context("App config directory is not ready").map_err(InvokeError::from_anyhow)
+}
+
+#[cfg(mobile)]
 fn get_presets_file() -> Result<PathBuf> {
     let file = CONFIG_DIR.get().unwrap().join("presets.json");
     if file.exists() && !file.is_file() {
@@ -685,6 +713,12 @@ fn get_presets_file() -> Result<PathBuf> {
 
 #[tauri::command]
 async fn get_presets() -> Result<HashMap<String, RenderConfig>, InvokeError> {
+    #[cfg(desktop)]
+    {
+        desktop_storage::load_presets(desktop_legacy_config_dir()?)
+            .map_err(InvokeError::from_anyhow)
+    }
+    #[cfg(mobile)]
     (|| {
         let file = get_presets_file()?;
         Ok(if !file.exists() {
@@ -696,48 +730,72 @@ async fn get_presets() -> Result<HashMap<String, RenderConfig>, InvokeError> {
     .map_err(InvokeError::from_anyhow)
 }
 
+#[cfg(mobile)]
 async fn save_presets(presets: &HashMap<String, RenderConfig>) -> Result<()> {
-    serde_json::to_writer(BufWriter::new(File::create(get_presets_file()?)?), presets)?;
+    serde_json::to_writer(std::io::BufWriter::new(File::create(get_presets_file()?)?), presets)?;
     Ok(())
 }
 
 #[tauri::command]
 async fn add_preset(name: String, config: RenderConfig) -> Result<(), InvokeError> {
-    let mut presets = get_presets().await?;
-    wrap_async(async move {
-        if presets.insert(name, config).is_some() {
+    let add = move |presets: &mut HashMap<String, RenderConfig>| -> Result<()> {
+        if presets.contains_key(&name) {
             bail!(mtl!("preset-exists"));
         }
-        save_presets(&presets).await?;
+        presets.insert(name, config);
         Ok(())
-    })
-    .await
+    };
+    #[cfg(desktop)]
+    return desktop_storage::update_presets(desktop_legacy_config_dir()?, add)
+        .map_err(InvokeError::from_anyhow);
+    #[cfg(mobile)]
+    {
+        let mut presets = get_presets().await?;
+        wrap_async(async move {
+            add(&mut presets)?;
+            save_presets(&presets).await
+        }).await
+    }
 }
 
 #[tauri::command]
 async fn remove_preset(name: String) -> Result<(), InvokeError> {
-    let mut presets = get_presets().await?;
-    wrap_async(async move {
+    let remove = |presets: &mut HashMap<String, RenderConfig>| -> Result<()> {
         if presets.remove(&name).is_none() {
             bail!(mtl!("preset-not-found"));
         }
-        save_presets(&presets).await?;
         Ok(())
-    })
-    .await
+    };
+    #[cfg(desktop)]
+    return desktop_storage::update_presets(desktop_legacy_config_dir()?, remove)
+        .map_err(InvokeError::from_anyhow);
+    #[cfg(mobile)]
+    {
+        let mut presets = get_presets().await?;
+        wrap_async(async move {
+            remove(&mut presets)?;
+            save_presets(&presets).await
+        }).await
+    }
 }
 
 fn rpe_dir() -> Result<Option<PathBuf>> {
-    let file = CONFIG_DIR.get().unwrap().join("rpe_path.txt");
-    if file.exists() {
-        if !file.is_file() {
-            bail!("rpe_path.txt is not a file");
+    let config_dir = CONFIG_DIR.get().context("App config directory is not ready")?;
+    #[cfg(desktop)]
+    return Ok(desktop_storage::load_rpe_path(config_dir)?.filter(|dir| dir.exists()));
+    #[cfg(mobile)]
+    {
+        let file = config_dir.join("rpe_path.txt");
+        if file.exists() {
+            if !file.is_file() {
+                bail!("rpe_path.txt is not a file");
+            }
+        } else {
+            return Ok(None);
         }
-    } else {
-        return Ok(None);
+        let dir: PathBuf = std::fs::read_to_string(file)?.into();
+        Ok(dir.exists().then_some(dir))
     }
-    let dir: PathBuf = std::fs::read_to_string(file)?.into();
-    Ok(if dir.exists() { Some(dir) } else { None })
 }
 
 #[derive(Serialize)]
@@ -761,9 +819,13 @@ fn set_rpe_dir(path: PathBuf) -> Result<(), InvokeError> {
         {
             bail!(mtl!("not-valid-rpe"));
         }
+        let path = path.canonicalize()?;
+        #[cfg(desktop)]
+        desktop_storage::set_rpe_path(Some(&path))?;
+        #[cfg(mobile)]
         std::fs::write(
             CONFIG_DIR.get().unwrap().join("rpe_path.txt"),
-            path.canonicalize()?.display().to_string().as_bytes(),
+            path.display().to_string().as_bytes(),
         )?;
         Ok(())
     })()
@@ -773,6 +835,9 @@ fn set_rpe_dir(path: PathBuf) -> Result<(), InvokeError> {
 #[tauri::command]
 fn unset_rpe_dir() -> Result<(), InvokeError> {
     (|| {
+        #[cfg(desktop)]
+        desktop_storage::set_rpe_path(None)?;
+        #[cfg(mobile)]
         std::fs::remove_file(CONFIG_DIR.get().unwrap().join("rpe_path.txt"))?;
         Ok(())
     })()

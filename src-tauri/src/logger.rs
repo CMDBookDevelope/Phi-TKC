@@ -1,6 +1,6 @@
 //! Shared formatting for terminal diagnostics, including early startup failures.
 use colored::Colorize;
-use log::{Level, Log};
+use log::Level;
 use std::{io::Write, sync::Once};
 
 static INIT: Once = Once::new();
@@ -10,9 +10,9 @@ static INIT: Once = Once::new();
 fn terminal_level(level: Level, target: &str) -> Level {
     if level == Level::Info
         && ["prpr", "miniquad", "macroquad"].iter().any(|module| {
-            target.strip_prefix(*module).is_some_and(|suffix| {
-                suffix.is_empty() || suffix.starts_with("::")
-            })
+            target
+                .strip_prefix(*module)
+                .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with("::"))
         })
     {
         Level::Debug
@@ -21,33 +21,57 @@ fn terminal_level(level: Level, target: &str) -> Level {
     }
 }
 
-struct TerminalLogger(env_logger::Logger);
+struct TerminalLogger {
+    terminal: env_logger::Logger,
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    desktop: bool,
+}
 
 impl log::Log for TerminalLogger {
     fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        self.0.enabled(
+        let level = terminal_level(metadata.level(), metadata.target());
+        self.terminal.enabled(
             &log::Metadata::builder()
-                .level(terminal_level(metadata.level(), metadata.target()))
+                .level(level)
                 .target(metadata.target())
                 .build(),
-        )
+        ) || self.file_level_enabled(level, metadata.target())
     }
 
     fn log(&self, record: &log::Record<'_>) {
-        self.0.log(
+        let level = terminal_level(record.level(), record.target());
+        self.terminal.log(
             &log::Record::builder()
                 .args(*record.args())
-                .level(terminal_level(record.level(), record.target()))
+                .level(level)
                 .target(record.target())
                 .module_path(record.module_path())
                 .file(record.file())
                 .line(record.line())
                 .build(),
         );
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+        if self.file_level_enabled(level, record.target()) {
+            crate::desktop_diagnostics::record(level, record.target(), *record.args());
+        }
     }
 
     fn flush(&self) {
-        self.0.flush();
+        self.terminal.flush();
+    }
+}
+
+impl TerminalLogger {
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    fn file_level_enabled(&self, level: Level, target: &str) -> bool {
+        self.desktop
+            && level <= Level::Info
+            && (level <= Level::Warn || !target.starts_with("symphonia"))
+    }
+
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    fn file_level_enabled(&self, _: Level, _: &str) -> bool {
+        false
     }
 }
 
@@ -81,12 +105,29 @@ pub fn init() {
             }
             Ok(())
         });
-        let logger = builder.build();
-        let filter = logger.filter();
-        if log::set_boxed_logger(Box::new(TerminalLogger(logger))).is_ok() {
+        let terminal = builder.build();
+        let filter = terminal.filter();
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+        let desktop = crate::desktop_diagnostics::is_gui();
+        let logger = TerminalLogger {
+            terminal,
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+            desktop,
+        };
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+        let filter = if desktop {
+            filter.max(log::LevelFilter::Info)
+        } else {
+            filter
+        };
+        if log::set_boxed_logger(Box::new(logger)).is_ok() {
             log::set_max_level(filter);
         }
         std::panic::set_hook(Box::new(|panic| {
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+            if crate::desktop_diagnostics::is_gui() {
+                crate::desktop_diagnostics::report_fatal(&panic.to_string());
+            }
             log::error!("{panic}\n{}", std::backtrace::Backtrace::force_capture());
         }));
     });

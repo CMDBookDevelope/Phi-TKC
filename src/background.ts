@@ -1,9 +1,10 @@
-import { computed, ref, watch } from 'vue';
+import { computed, ref } from 'vue';
 import { appDataDir } from '@tauri-apps/api/path';
 import { BaseDirectory, exists, mkdir, readFile, remove, writeFile } from '@tauri-apps/plugin-fs';
 import { fetch } from '@tauri-apps/plugin-http';
 import { isMobile } from './platform';
-import { mainColor, bgColor } from './colorStore';
+import { bgColor, setThemeColors } from './colorStore';
+import { getSetting, saveSettings } from './settingsStore';
 import { extractMainColor } from './themeColor.js';
 
 export const API_BACKGROUND_URL = 'https://api.yppp.net/api.php';
@@ -12,12 +13,8 @@ export const customBackgroundUrl = ref<string | null>(null);
 export const apiBackgroundUrl = ref<string | null>(null);
 export const backgroundBusy = ref(false);
 export const backgroundUrl = computed(() => customBackgroundUrl.value ?? apiBackgroundUrl.value);
-export const autoColorOnRefresh = ref(localStorage.getItem('autoColorOnRefresh') !== 'false');
+export const autoColorOnRefresh = ref(getSetting('autoColorOnRefresh') ?? true);
 export const backgroundColorError = ref(false);
-
-watch(autoColorOnRefresh, (enabled) => {
-  localStorage.setItem('autoColorOnRefresh', String(enabled));
-}, { flush: 'sync' });
 
 const formats = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
 const managedName = /^(?:custom|fixed)_background\.(png|jpe?g|gif|webp|bmp)$/;
@@ -75,13 +72,11 @@ async function saveBackground(bytes: Uint8Array, prefix: 'custom' | 'fixed'): Pr
   const name = `${prefix}_background.${imageType(bytes)}`;
   await mkdir(await appDataDir(), { recursive: true });
   await writeFile(name, bytes, { baseDir: BaseDirectory.AppData });
-  await cleanManagedFiles(name);
   return name;
 }
 
-function setCustom(path: string | null, url: string | null) {
-  if (path) localStorage.setItem('customBackground', path);
-  else localStorage.removeItem('customBackground');
+async function setCustom(path: string | null, url: string | null) {
+  if (path !== getSetting('customBackground')) await saveSettings({ customBackground: path });
   backgroundPath.value = path;
   customBackgroundUrl.value = url;
 }
@@ -116,17 +111,19 @@ async function loadApiBackground() {
 export async function initializeBackground(): Promise<boolean> {
   return action(async () => {
     apiBackgroundUrl.value = localStorage.getItem('BgBase64');
-    const stored = localStorage.getItem('customBackground');
+    const stored = getSetting('customBackground');
     if (stored && stored !== 'null') {
       try {
         const bytes = await readBackground(stored);
         const url = await dataUrl(bytes);
         const name = managedFile(stored);
         const path = name ?? (isMobile() ? await saveBackground(bytes, 'custom') : stored);
-        setCustom(path, url);
+        await setCustom(path, url);
+        if (path !== stored && isMobile()) await cleanManagedFiles(path);
       } catch (error) {
         console.warn('Stored background is no longer readable', error);
-        setCustom(null, null);
+        // The file may be on a temporarily disconnected drive. Keep its path.
+        backgroundPath.value = stored;
       }
     }
     if (!backgroundUrl.value) await loadApiBackground();
@@ -140,15 +137,15 @@ export async function selectCustomBackground(path: string): Promise<boolean> {
     const bytes = await readFile(path);
     const url = await dataUrl(bytes);
     const saved = isMobile() ? await saveBackground(bytes, 'custom') : path;
-    if (!isMobile()) await cleanManagedFiles();
-    setCustom(saved, url);
+    await setCustom(saved, url);
+    await cleanManagedFiles(isMobile() ? saved : undefined);
   });
 }
 
 export async function clearCustomBackground(): Promise<boolean> {
   return action(async () => {
+    await setCustom(null, null);
     await cleanManagedFiles();
-    setCustom(null, null);
     if (!apiBackgroundUrl.value) await loadApiBackground();
   });
 }
@@ -159,8 +156,8 @@ export async function refreshApiBackground(): Promise<boolean> {
     // Keep the displayed image if fetching fails. Once B has loaded, discard
     // A's persisted snapshot before switching back to the API layer.
     await loadApiBackground();
+    await setCustom(null, null);
     await cleanManagedFiles();
-    setCustom(null, null);
     if (autoColorOnRefresh.value) {
       try {
         // Sample B after the refresh has switched away from any fixed/custom A.
@@ -168,8 +165,7 @@ export async function refreshApiBackground(): Promise<boolean> {
         // never fetches another random wallpaper. Keep the controls busy until
         // the colour is applied, so another action cannot change the source.
         const color = await extractMainColor(backgroundUrl.value!, bgColor.value);
-        localStorage.setItem('mainColor', color);
-        mainColor.value = color;
+        await setThemeColors({ mainColor: color });
       } catch (error) {
         // The wallpaper refresh succeeded. A colour-read failure must retain
         // the old accent and must not be reported as a failed image download.
@@ -189,6 +185,7 @@ export async function fixCurrentBackground(): Promise<boolean> {
     const saved = await saveBackground(bytes, 'fixed');
     // Display the exact bytes being saved, rather than an asset URL whose
     // same-name file may still be cached by the WebView as the previous image.
-    setCustom(saved, url);
+    await setCustom(saved, url);
+    await cleanManagedFiles(saved);
   });
 }

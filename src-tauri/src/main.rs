@@ -1,8 +1,11 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use clap::{CommandFactory, Parser};
 use app_lib::render::{render_cli, CliArgs};
+use clap::{CommandFactory, Parser};
+
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+use app_lib::desktop_diagnostics;
 
 fn build_conf() -> macroquad::window::Conf {
     // Everything except the preview window is headless. The Vulkan backend now
@@ -42,13 +45,9 @@ fn build_conf() -> macroquad::window::Conf {
 
 /// Flags that mean "the user wanted the CLI". `--help`/`--version` are included so they
 /// are not swallowed by the GUI fallback (previously `Phi-TKC --help` opened the GUI).
-fn has_cli_intent() -> bool {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+fn has_cli_intent(args: &[String]) -> bool {
     // The GUI process spawns itself with these internal subcommands; they are not CLI.
-    if matches!(
-        args.first().map(String::as_str),
-        Some("render") | Some("preview") | Some("server")
-    ) {
+    if is_internal(args) {
         return false;
     }
     // Any `-`/`--` flag means the user wanted the CLI. macOS Finder passes
@@ -57,14 +56,53 @@ fn has_cli_intent() -> bool {
         .any(|arg| arg.starts_with('-') && !arg.starts_with("-psn_"))
 }
 
+fn is_internal(args: &[String]) -> bool {
+    matches!(
+        args.first().map(String::as_str),
+        Some("render" | "preview" | "server")
+    )
+}
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    let (args, gui_worker) = match args.split_first() {
+        Some((first, rest)) if first == desktop_diagnostics::GUI_WORKER_ARG => (rest, true),
+        _ => (args.as_slice(), false),
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    let args = args.as_slice();
+    #[cfg(target_os = "macos")]
+    if args == [desktop_diagnostics::WATCHDOG_ARG] {
+        desktop_diagnostics::run_watchdog();
+        return;
+    }
+
+    let desktop_ui = !is_internal(args) && !has_cli_intent(args);
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    if desktop_ui && !gui_worker {
+        desktop_diagnostics::supervise_gui(args);
+    }
+    #[cfg(target_os = "macos")]
+    if desktop_ui {
+        if let Err(error) = desktop_diagnostics::start_watchdog() {
+            eprintln!("Phi-TKC: could not start the desktop watchdog: {error}");
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if desktop_ui {
+        desktop_diagnostics::suppress_system_crash_box();
+    }
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    if desktop_ui {
+        desktop_diagnostics::init_gui();
+    }
+
     #[cfg(windows)]
     unsafe {
         // Keep the GUI console hidden, but let CLI/server calls use their parent
         // terminal even though the release executable uses the Windows subsystem.
-        if has_cli_intent()
-            || matches!(std::env::args().nth(1).as_deref(), Some("server") | Some("render") | Some("preview"))
-        {
+        if !desktop_ui {
             #[link(name = "kernel32")]
             extern "system" {
                 fn AttachConsole(process_id: u32) -> i32;
@@ -87,7 +125,6 @@ fn main() {
     app_lib::logger::init();
     // Handle help/version before macroquad/miniquad initializes: its startup prints
     // GL_VERSION and the renderer name to stdout, which would corrupt CLI output.
-    let args: Vec<String> = std::env::args().skip(1).collect();
 
     // `phi-tkc server ...` must not initialise miniquad: it is a pure HTTP process
     // that spawns the existing `render` child for each job.
@@ -113,7 +150,7 @@ fn main() {
         return;
     }
 
-    if args.as_slice() == ["--encoder-diagnostics"] {
+    if args == ["--encoder-diagnostics"] {
         if let Err(error) = app_lib::render::print_encoder_diagnostics() {
             eprintln!("Encoder diagnostics failed: {error:#}");
             std::process::exit(1);
@@ -132,7 +169,7 @@ fn main() {
     // Parse before creating the window: a typo like `--dark` must produce a clap
     // error (exit 2) even on a machine without a display, instead of failing inside
     // miniquad's X11/Wayland init.
-    let cli_args = if has_cli_intent() {
+    let cli_args = if has_cli_intent(args) {
         match CliArgs::try_parse() {
             Ok(args) => Some(args),
             Err(e) => app_lib::logger::clap_error(e),
@@ -161,8 +198,42 @@ fn main() {
         if let Err(err) = result {
             // A failed CLI render must exit non-zero for scripts; macroquad's attribute
             // macro used to ignore the returned Result and exit with status 0.
+            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+            if desktop_ui {
+                desktop_diagnostics::report_fatal(&format!("{err:#}"));
+            }
             log::error!("Error: {err:?}");
             std::process::exit(1);
         }
     });
+    #[cfg(target_os = "macos")]
+    if desktop_ui {
+        desktop_diagnostics::mark_expected_exit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_gui_launches_use_desktop_diagnostics() {
+        for (argv, gui) in [
+            (&[][..], true),
+            (&["-psn_1234"][..], true),
+            (&["--help"][..], false),
+            (&["--encoder-diagnostics"][..], false),
+            (&["-i", "chart.zip"][..], false),
+            (&["server", "--port", "1234"][..], false),
+            (&["render", "assets"][..], false),
+            (&["preview", "assets"][..], false),
+        ] {
+            let args: Vec<String> = argv.iter().map(|arg| (*arg).to_owned()).collect();
+            assert_eq!(
+                !is_internal(&args) && !has_cli_intent(&args),
+                gui,
+                "{argv:?}"
+            );
+        }
+    }
 }

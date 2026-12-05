@@ -133,6 +133,7 @@ import { toast } from './common';
 import moment from 'moment';
 import { toastError } from './common';
 import { isMobile } from './platform';
+import { getSetting } from './settingsStore';
 import RenderProgressBar from './components/RenderProgressBar.vue';
 import RenderProgressCircular from './components/RenderProgressCircular.vue';
 
@@ -208,8 +209,8 @@ function normalizeBase(raw: string): string {
 }
 
 function configuredRemote(): string {
-  return localStorage.getItem('remoteConnected') === '1'
-    ? normalizeBase(localStorage.getItem('remoteRenderer') || '') : '';
+  return getSetting('remoteConnected')
+    ? normalizeBase(getSetting('remoteRenderer') || '') : '';
 }
 
 function managedBase(server: ManagedServerStatus): string {

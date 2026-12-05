@@ -150,6 +150,7 @@ import RenderProgressBar from './components/RenderProgressBar.vue';
 import moment from 'moment';
 import * as dialog from '@tauri-apps/plugin-dialog';
 import { isMobile } from './platform';
+import { getSetting } from './settingsStore';
 import { renderStepIndex } from './appState';
 
 const mobile = isMobile();
@@ -283,8 +284,8 @@ async function buildParams() {
 // Set by the Settings page: when a render server is connected, renders are
 // submitted there instead of running on this device.
 function remoteServer(): string {
-  if (localStorage.getItem('remoteConnected') !== '1') return '';
-  let value = (localStorage.getItem('remoteRenderer') || '').trim().replace(/\/+$/, '');
+  if (!getSetting('remoteConnected')) return '';
+  let value = (getSetting('remoteRenderer') || '').trim().replace(/\/+$/, '');
   if (!value) return '';
   if (!/^https?:\/\//i.test(value)) value = `http://${value}`;
   return value;
@@ -304,7 +305,7 @@ async function postRender(): Promise<boolean | 'remote'> {
       return 'remote';
     }
 
-    const outputPath = localStorage.getItem('outputPath');
+    const outputPath = getSetting('outputPath');
     renderTaskId = await invoke<number>('post_render', { params, outputPath: outputPath || null });
     submittedConfig.value = { ...params.config };
     return true;

@@ -163,6 +163,7 @@ import { toast, toastError, RULES } from './common';
 import type { ChartInfo, RenderConfig, Task } from './model';
 import { RHYTHM_DEFAULTS, isRhythmSpeed, withRhythmDefaults } from './rhythmConfig';
 import { renderAppearance } from './renderAppearance';
+import { getSetting, saveSettings } from './settingsStore';
 import ConfigView from '@/components/ConfigView.vue';
 import RenderProgressBar from '@/components/RenderProgressBar.vue';
 import { OptionSelect } from '@/components/optionControls';
@@ -239,10 +240,10 @@ async function previewChart(id: string) {
 }
 
 function loadDefaultConfig(): RenderConfig {
-  const savedConfig = localStorage.getItem('defaultRenderConfig');
+  const savedConfig = getSetting('defaultRenderConfig');
   if (savedConfig) {
     try {
-      const config = withRhythmDefaults(JSON.parse(savedConfig) as RenderConfig);
+      const config = withRhythmDefaults(savedConfig);
       return { ...config, ...renderAppearance(config) };
     } catch (e) {
       console.error('Failed to parse saved config', e);
@@ -309,17 +310,6 @@ function loadDefaultConfig(): RenderConfig {
     uiPause: true,
     bar: false,
   };
-}
-
-function saveDefaultConfig(config: RenderConfig) {
-  defaultConfig.value = config;
-  try {
-    localStorage.setItem('defaultRenderConfig', JSON.stringify(config));
-  } catch (e) {
-    console.error('Failed to persist the default render config', e);
-    toastError(e);
-  }
-  toast(t('config-saved'), 'success');
 }
 
 async function getPresets() {
@@ -445,10 +435,15 @@ async function buildRenderParams() {
 
 async function saveConfig() {
   const config = await configViewRef.value?.buildConfig();
-  if (config) {
-    saveDefaultConfig(config);
+  if (!config) return;
+  try {
+    await saveSettings({ defaultRenderConfig: config });
+    defaultConfig.value = config;
+    toast(t('config-saved'), 'success');
     configDialog.value = false;
     await getPresets();
+  } catch (error) {
+    toastError(error);
   }
 }
 
@@ -498,7 +493,7 @@ async function startRender() {
   if (pendingCharts.length === 0) return toast(t('no-charts-selected'), 'warning');
   try {
     const config = await buildRenderParams();
-    const outputPath = localStorage.getItem('outputPath') || null;
+    const outputPath = getSetting('outputPath') || null;
     stopStatusSync();
     isRenderingQueue.value = true;
     let completed = 0;
