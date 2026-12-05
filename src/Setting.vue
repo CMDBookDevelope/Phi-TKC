@@ -15,7 +15,7 @@ en:
       hint: "The app reloads after switching languages"
     logging:
       label: "Write diagnostic log"
-      help: "Turning logging off keeps the existing file."
+      help: "Off by default. Turning it off keeps existing logs. Crash logs are saved even when this is off."
       failed: "File logging: {error}"
     server:
       label: "Render server"
@@ -98,7 +98,7 @@ zh-CN:
       hint: "切换语言后应用会自动重新加载"
     logging:
       label: "写入诊断日志"
-      help: "关闭日志后保留已有文件。"
+      help: "默认关闭，关闭时保留已有日志。即使关闭，崩溃时也会自动保存本次日志。"
       failed: "文件日志：{error}"
     server:
       label: "渲染服务器"

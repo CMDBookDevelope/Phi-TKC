@@ -40,19 +40,23 @@ impl log::Log for TerminalLogger {
 
     fn log(&self, record: &log::Record<'_>) {
         let level = terminal_level(record.level(), record.target());
-        self.terminal.log(
-            &log::Record::builder()
-                .args(*record.args())
-                .level(level)
-                .target(record.target())
-                .module_path(record.module_path())
-                .file(record.file())
-                .line(record.line())
-                .build(),
-        );
+        let terminal_record = log::Record::builder()
+            .args(*record.args())
+            .level(level)
+            .target(record.target())
+            .module_path(record.module_path())
+            .file(record.file())
+            .line(record.line())
+            .build();
+        self.terminal.log(&terminal_record);
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         if self.file_level_enabled(level, record.target()) {
-            crate::desktop_diagnostics::record(level, record.target(), *record.args());
+            crate::desktop_diagnostics::record(
+                level,
+                record.target(),
+                *record.args(),
+                !self.terminal.matches(&terminal_record),
+            );
         }
     }
 
@@ -124,11 +128,19 @@ pub fn init() {
             log::set_max_level(filter);
         }
         std::panic::set_hook(Box::new(|panic| {
+            log::error!("{panic}\n{}", std::backtrace::Backtrace::force_capture());
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             if crate::desktop_diagnostics::is_gui() {
-                crate::desktop_diagnostics::report_fatal(&panic.to_string());
+                // Keep the short panic reason after any backtrace sent to stderr.
+                let message = panic.to_string();
+                let reason = panic
+                    .payload()
+                    .downcast_ref::<String>()
+                    .map(String::as_str)
+                    .or_else(|| panic.payload().downcast_ref::<&str>().copied())
+                    .unwrap_or(&message);
+                crate::desktop_diagnostics::report_fatal(&message, reason);
             }
-            log::error!("{panic}\n{}", std::backtrace::Backtrace::force_capture());
         }));
     });
 }

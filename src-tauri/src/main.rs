@@ -73,8 +73,11 @@ fn main() {
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     let args = args.as_slice();
     #[cfg(target_os = "macos")]
-    if args == [desktop_diagnostics::WATCHDOG_ARG] {
-        desktop_diagnostics::run_watchdog();
+    if let Some((_, watchdog_args)) = args
+        .split_first()
+        .filter(|(arg, _)| arg.as_str() == desktop_diagnostics::WATCHDOG_ARG)
+    {
+        desktop_diagnostics::run_watchdog(watchdog_args);
         return;
     }
 
@@ -198,11 +201,11 @@ fn main() {
         if let Err(err) = result {
             // A failed CLI render must exit non-zero for scripts; macroquad's attribute
             // macro used to ignore the returned Result and exit with status 0.
+            log::error!("Error: {err:?}");
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             if desktop_ui {
-                desktop_diagnostics::report_fatal(&format!("{err:#}"));
+                desktop_diagnostics::exit_fatal(&format!("{err:#}"));
             }
-            log::error!("Error: {err:?}");
             std::process::exit(1);
         }
     });

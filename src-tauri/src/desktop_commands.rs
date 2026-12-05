@@ -2,15 +2,8 @@
 use crate::{desktop_diagnostics as diagnostics, desktop_storage as storage};
 use serde::Serialize;
 use serde_json::Value;
-use std::{
-    collections::BTreeMap,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Mutex,
-    },
-};
+use std::{collections::BTreeMap, sync::Mutex};
 use tauri::ipc::InvokeError;
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 fn frontend_setting(key: &str, value: &Value) -> bool {
     match key {
@@ -102,22 +95,12 @@ pub(crate) fn desktop_set_logging(enabled: bool) -> Result<LoggingStatus, Invoke
 
 #[tauri::command]
 pub(crate) fn desktop_report_ui_error(window: tauri::WebviewWindow, detail: String, fatal: bool) {
-    static SHOWN: AtomicBool = AtomicBool::new(false);
     if window.label() != "main" {
         return;
     }
     let detail: String = detail.chars().take(8_000).collect();
-    diagnostics::report_frontend_error(&detail);
-    if fatal && !SHOWN.swap(true, Ordering::Relaxed) {
-        let short_detail: String = detail.chars().take(1_600).collect();
-        window
-            .dialog()
-            .message(format!(
-                "The Phi-TKC interface could not start.\nPhi-TKC 界面无法启动。\n\n{short_detail}"
-            ))
-            .parent(&window)
-            .title("Phi-TKC")
-            .kind(MessageDialogKind::Error)
-            .show(|_| {});
+    if fatal {
+        diagnostics::frontend_fatal(&detail);
     }
+    diagnostics::report_frontend_error(&detail);
 }
