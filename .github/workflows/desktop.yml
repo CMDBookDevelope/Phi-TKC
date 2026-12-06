@@ -251,13 +251,43 @@ jobs:
             ${{ runner.temp }}/apple-media-smoke/*.log
           if-no-files-found: ignore
 
-      - name: Setup Windows LGPL ProRes build tools
+      - name: Set up Windows MSYS2
         if: runner.os == 'Windows'
         uses: msys2/setup-msys2@v2
         with:
           msystem: MINGW64
-          update: true
-          install: >-
+
+      - name: Prefer direct MSYS2 repositories
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          # The geolocation redirector can time out before pacman reaches an
+          # official repository. Keep the remaining upstream mirrors as fallbacks.
+          for list in /etc/pacman.d/mirrorlist.*; do
+            awk '
+              /^Server[[:space:]]*=[[:space:]]*https:\/\/repo\.msys2\.org\// { print; next }
+              /^Server[[:space:]]*=[[:space:]]*https:\/\/mirror\.msys2\.org\// { next }
+              { remaining[++count] = $0 }
+              END { for (i = 1; i <= count; i++) print remaining[i] }
+            ' "$list" > "$list.ci"
+            mv -- "$list.ci" "$list"
+          done
+
+      - name: Update the MSYS2 base installation
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        # The first core upgrade can terminate the running MSYS2 shell. The
+        # following step starts a fresh shell and requires a full transaction.
+        continue-on-error: true
+        run: timeout 10m pacman -Syuu --noconfirm
+
+      - name: Install Windows LGPL ProRes build tools
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          packages=(
             make python diffutils
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-pkgconf
@@ -266,6 +296,16 @@ jobs:
             mingw-w64-x86_64-vulkan-headers
             mingw-w64-x86_64-spirv-headers
             mingw-w64-x86_64-zimg
+          )
+          for attempt in 1 2 3; do
+            if timeout 10m pacman -Syu --noconfirm --needed "${packages[@]}"; then
+              exit 0
+            fi
+            if [[ $attempt -lt 3 ]]; then
+              sleep 10
+            fi
+          done
+          exit 1
 
       - name: Build source-complete Windows ProRes sidecar
         if: runner.os == 'Windows'
