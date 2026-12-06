@@ -153,13 +153,12 @@ impl Store {
         if optional(check_dir(&session))?.is_some() {
             if let Some(cause) = crash_cause(&session, native_exit)? {
                 let path = dir.join(PREVIOUS);
-                // Keep the pending prompt's evidence stable until acknowledged.
-                if !nonempty_file(&path)? {
-                    let identity = Identity::read(&session).ok();
-                    atomic_write(&path, |file| {
-                        write_snapshot(file, &session, identity, Some(cause), prefs.bytes())
-                    })?;
-                }
+                // A newer confirmed crash supersedes an older, unacknowledged
+                // crash. A clean/unknown exit leaves the pending report intact.
+                let identity = Identity::read(&session).ok();
+                atomic_write(&path, |file| {
+                    write_snapshot(file, &session, identity, Some(cause), prefs.bytes())
+                })?;
             }
             // Never leave a partially deleted old session eligible for diagnosis.
             fs::rename(&session, &retired)?;
@@ -886,16 +885,23 @@ mod tests {
         drop(second);
 
         let third = launch(temp.path(), 3, None);
+        let latest = fs::read_to_string(third.export(true).unwrap()).unwrap();
+        assert!(latest.contains("later crash"));
+        assert!(latest.contains("PID 2"));
+        assert!(!latest.contains("first fatal detail"));
+        drop(third);
+
+        let fourth = launch(temp.path(), 4, Some(PreviousExit::NotCrash));
         assert_eq!(
-            fs::read_to_string(third.export(true).unwrap()).unwrap(),
-            text
+            fs::read_to_string(fourth.export(true).unwrap()).unwrap(),
+            latest
         );
-        third.acknowledge().unwrap();
-        third.acknowledge().unwrap();
-        assert!(!third.has_previous().unwrap());
-        assert!(third.export(true).is_err());
-        // Already staged copies remain available to the receiver until pruned.
-        assert!(crash.exists());
+        fourth.acknowledge().unwrap();
+        fourth.acknowledge().unwrap();
+        assert!(!fourth.has_previous().unwrap());
+        assert!(fourth.export(true).is_err());
+        // Subsequent crashes/acknowledgements never modify a staged share.
+        assert_eq!(fs::read_to_string(crash).unwrap(), text);
     }
 
     #[test]
