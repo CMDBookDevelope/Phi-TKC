@@ -183,7 +183,7 @@ impl Task {
             // native encoders have closed and the render thread really exits.
             let _output = worker_output;
             let _runtime = runtime.enter();
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = crate::mobile_diagnostics::catch_recoverable(std::panic::AssertUnwindSafe(|| {
                 let _graphics = loop {
                     if let Some(guard) = crate::common::NativeGraphicsGuard::try_acquire() {
                         break guard;
@@ -234,8 +234,9 @@ impl Task {
                     }
                     *status = TaskStatus::Finalizing;
                     output.commit()?;
-                    let log = tokio::fs::read_to_string(output.path().with_extension("log"))
+                    let log = tokio::fs::read(output.path().with_extension("log"))
                         .await
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                         .unwrap_or_default();
                     Arc::try_unwrap(output).map_err(|_| anyhow::anyhow!("native output is still in use"))?.cleanup()?;
                     let name = self
@@ -278,8 +279,9 @@ impl Task {
                     return Ok(());
                 }
                 Some(Err(error)) => {
-                    let log = tokio::fs::read_to_string(output.path().with_extension("log"))
+                    let log = tokio::fs::read(output.path().with_extension("log"))
                         .await
+                        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                         .unwrap_or_default();
                     Arc::try_unwrap(output).map_err(|_| anyhow::anyhow!("native output is still in use"))?.cleanup()?;
                     let mut status = self.status.lock().await;

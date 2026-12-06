@@ -189,7 +189,7 @@ pub async fn start(
             .name("native-preview".into())
             .spawn(move || {
                 let _runtime = runtime.enter();
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let result = crate::mobile_diagnostics::catch_recoverable(std::panic::AssertUnwindSafe(|| {
                     run(
                         params,
                         asset_dir,

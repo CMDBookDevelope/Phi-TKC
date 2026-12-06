@@ -4,63 +4,40 @@
 //! Publishing runs on the native worker, independently of the WebView bridge.
 use anyhow::{Context, Result};
 use std::{
-    io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
 };
 
-static RENDER_LOG: Mutex<Option<PathBuf>> = Mutex::new(None);
-static LOGGER: AndroidLogger = AndroidLogger;
-
-struct AndroidLogger;
-
-impl log::Log for AndroidLogger {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.level() <= log::Level::Info
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            debug_log(&format!("[{}] {}", record.level(), record.args()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-/// Install the logcat logger. `log` only accepts one logger per process, so a
-/// second call (a later render) is a no-op.
-pub(crate) fn install_logger() {
-    if log::set_logger(&LOGGER).is_ok() {
-        log::set_max_level(log::LevelFilter::Info);
-    }
-}
+static RENDER_LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
 
 pub(crate) struct RenderLog;
 
 impl Drop for RenderLog {
     fn drop(&mut self) {
-        if let Ok(mut path) = RENDER_LOG.lock() {
-            *path = None;
+        if let Ok(mut file) = RENDER_LOG.lock() {
+            *file = None;
         }
     }
 }
 
-/// Mirror every log line into a file next to the output video, so a crash on a
-/// device without `adb` still leaves something to look at.
-pub(crate) fn start_render_log(path: PathBuf) -> Result<RenderLog> {
-    std::fs::File::create(&path).with_context(|| format!("failed to create {}", path.display()))?;
-    *RENDER_LOG
-        .lock()
-        .map_err(|error| anyhow::anyhow!("{error}"))? = Some(path);
-    Ok(RenderLog)
+/// Keep the task dialog's private log only when diagnostic collection is on.
+/// Failure to open a diagnostic file must not stop the renderer.
+pub(crate) fn start_render_log(path: PathBuf) -> Option<RenderLog> {
+    if !crate::mobile_diagnostics::collection_enabled() {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new().create_new(true).read(true).write(true).open(path).ok()?;
+    *RENDER_LOG.lock().ok()? = Some(file);
+    Some(RenderLog)
 }
 
 pub(crate) fn debug_log(message: &str) {
-    if let Ok(path) = RENDER_LOG.lock() {
-        if let Some(path) = path.as_ref() {
-            if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(path) {
-                let _ = writeln!(file, "{message}");
+    crate::mobile_diagnostics::append(message);
+    if crate::mobile_diagnostics::collection_enabled() {
+        let limit = crate::log_limit::bytes(crate::mobile_diagnostics::max_kb());
+        if let Ok(mut slot) = RENDER_LOG.lock() {
+            if let Some(file) = slot.as_mut() {
+                let _ = crate::log_limit::append_tail(file, format!("{message}\n").as_bytes(), limit);
             }
         }
     }

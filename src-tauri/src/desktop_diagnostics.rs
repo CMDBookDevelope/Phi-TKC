@@ -1,14 +1,15 @@
 //! Desktop-only logging and out-of-process reporting of fatal GUI exits.
 #![cfg_attr(target_os = "macos", allow(unexpected_cfgs))] // objc 0.2 cargo-clippy macro cfg
 
+use crate::log_limit;
 use std::{
     collections::VecDeque,
     fs::{File, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         mpsc, Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
@@ -21,6 +22,7 @@ const DIAGNOSTIC_MARKER: &str = "Phi-TKC recent diagnostic: ";
 static GUI: AtomicBool = AtomicBool::new(false);
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static FILE_LOG: Mutex<Option<File>> = Mutex::new(None);
+static LIMIT_KB: AtomicU32 = AtomicU32::new(log_limit::DEFAULT_KB);
 static FILE_LOG_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
 fn remember_logging_error(error: Option<String>) {
@@ -41,6 +43,13 @@ pub fn startup_logging_error() -> Option<String> {
 pub fn init_gui() {
     GUI.store(true, Ordering::Release);
     crate::logger::init();
+    let limit_error = match crate::desktop_storage::log_limit_kb() {
+        Ok(kb) => {
+            LIMIT_KB.store(kb, Ordering::Relaxed);
+            None
+        }
+        Err(error) => Some(format!("Could not load the log size limit: {error:#}")),
+    };
     let error = match crate::desktop_storage::file_logging_enabled() {
         Ok(true) => set_file_logging(true)
             .err()
@@ -48,7 +57,7 @@ pub fn init_gui() {
         Ok(false) => None,
         Err(err) => Some(format!("Cannot load desktop logging preference: {err:#}")),
     };
-    if let Some(error) = error {
+    if let Some(error) = error.or(limit_error) {
         log::warn!("{error}");
         remember_logging_error(Some(error));
     }
@@ -85,7 +94,7 @@ fn open_log(path: &Path) -> io::Result<File> {
         io::Error::new(io::ErrorKind::NotFound, "No directory for the desktop log")
     })?)?;
     let mut options = OpenOptions::new();
-    options.create(true).append(true);
+    options.create(true).read(true).write(true).truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -138,7 +147,11 @@ fn file_log() -> std::sync::MutexGuard<'static, Option<File>> {
 
 fn set_log_file(file: &mut Option<File>, path: &Path, enabled: bool) -> io::Result<()> {
     match (enabled, file.is_some()) {
-        (true, false) => *file = Some(open_log(path)?),
+        (true, false) => {
+            let mut opened = open_log(path)?;
+            log_limit::trim_tail(&mut opened, log_limit::bytes(max_kb()))?;
+            *file = Some(opened);
+        }
         (false, true) => *file = None,
         _ => {}
     }
@@ -164,6 +177,21 @@ pub fn set_file_logging(enabled: bool) -> io::Result<()> {
     }
     remember_logging_error(None);
     Ok(())
+}
+
+pub(crate) fn max_kb() -> u32 {
+    LIMIT_KB.load(Ordering::Relaxed)
+}
+
+pub(crate) fn set_max_kb(kb: u32) -> anyhow::Result<u32> {
+    let kb = log_limit::validate_kb(kb)?;
+    let mut sink = file_log();
+    if let Some(file) = sink.as_mut() {
+        log_limit::trim_tail(file, log_limit::bytes(kb))?;
+    }
+    crate::desktop_storage::set_log_limit_kb(kb)?;
+    LIMIT_KB.store(kb, Ordering::Relaxed);
+    Ok(kb)
 }
 
 pub fn file_logging_enabled() -> bool {
@@ -221,6 +249,17 @@ fn write_log_record(
     file.write_all(entry.as_bytes())
 }
 
+fn append_log_record(
+    file: &mut File,
+    level: log::Level,
+    target: &str,
+    message: &str,
+) -> io::Result<()> {
+    let mut entry = Vec::new();
+    write_log_record(&mut entry, level, target, message)?;
+    log_limit::append_tail(file, &entry, log_limit::bytes(max_kb()))
+}
+
 pub(crate) fn record(
     level: log::Level,
     target: &str,
@@ -239,7 +278,8 @@ pub(crate) fn record(
     }
     let mut sink = file_log();
     if let Some(file) = sink.as_mut() {
-        if let Err(err) = write_log_record(file, level, target, &message) {
+        let written = append_log_record(file, level, target, &message);
+        if let Err(err) = written {
             *sink = None;
             let error = format!("File logging stopped: {err}");
             let _ = writeln!(io::stderr(), "Phi-TKC: {error}");
@@ -278,11 +318,14 @@ pub fn exit_fatal(detail: &str) -> ! {
 }
 
 fn show_fatal(detail: &str, output: &mut LaunchOutput) {
+    let max =
+        log_limit::bytes(crate::desktop_storage::log_limit_kb().unwrap_or(log_limit::DEFAULT_KB));
     let saved = save_crash(
         detail,
         output,
         crate::desktop_storage::log_dir(),
         &std::env::temp_dir(),
+        max,
     );
     let mut log_status = match saved {
         Ok(path) => format!("Crash log saved to:\n{}", path.display()),
@@ -335,25 +378,15 @@ impl LaunchOutput {
         }
     }
 
-    fn capture(&mut self, mut bytes: &[u8], stderr: bool) {
+    fn capture(&mut self, bytes: &[u8], stderr: bool) {
         if stderr {
             append_tail(&mut self.stderr, bytes, STDERR_TAIL);
         }
         if self.spool_error.is_none() {
             if let Some(spool) = self.spool.as_mut() {
-                while !bytes.is_empty() {
-                    match spool.write(bytes) {
-                        Ok(n) if n > 0 => bytes = &bytes[n..],
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(error) => {
-                            self.spool_error = Some(error.to_string());
-                            break;
-                        }
-                        Ok(_) => {
-                            self.spool_error = Some("temporary capture write returned zero".into());
-                            break;
-                        }
-                    }
+                match log_limit::append_tail(spool, bytes, log_limit::MAX_BYTES) {
+                    Ok(()) => return,
+                    Err(error) => self.spool_error = Some(error.to_string()),
                 }
             }
         }
@@ -377,28 +410,54 @@ impl LaunchOutput {
         }
     }
 
-    fn write_crash(&mut self, mut file: impl Write, detail: &str) -> io::Result<()> {
+    fn write_crash(&mut self, mut file: impl Write, detail: &str, max: u64) -> io::Result<()> {
+        let tail = self.tail.make_contiguous();
+        let mut header = Vec::new();
         writeln!(
-            file,
+            header,
             "Phi-TKC {} desktop crash log",
             env!("CARGO_PKG_VERSION")
         )?;
-        write_log_record(&mut file, log::Level::Error, "desktop::supervisor", detail)?;
+        let summary = plain_text(detail, DETAIL_LIMIT);
+        write_log_record(
+            &mut header,
+            log::Level::Error,
+            "desktop::supervisor",
+            &summary,
+        )?;
         if let Some(error) = &self.spool_error {
-            writeln!(file, "Temporary log spool unavailable: {error}")?;
+            writeln!(header, "Temporary log spool unavailable: {error}")?;
         }
         if self.incomplete {
-            writeln!(file, "Some desktop output could not be captured.")?;
+            writeln!(header, "Some desktop output could not be captured.")?;
+        }
+        let spool_len = self
+            .spool
+            .as_ref()
+            .map(File::metadata)
+            .transpose()?
+            .map(|meta| meta.len())
+            .unwrap_or(0);
+        if spool_len + tail.len() as u64 > max.saturating_sub(header.len() as u64)
+            || spool_len >= log_limit::MAX_BYTES * 3 / 4
+        {
+            writeln!(
+                header,
+                "Older output may have been omitted to stay within the log size limit."
+            )?;
         }
         writeln!(
-            file,
+            header,
             "\n--- Desktop output from this launch (stdout + stderr) ---"
         )?;
+        header.truncate((max / 2) as usize);
+        file.write_all(&header)?;
+        let available = max - header.len() as u64;
+        let tail_slice = &tail[tail.len() - (available.min(tail.len() as u64) as usize)..];
         if let Some(spool) = self.spool.as_mut() {
-            spool.seek(SeekFrom::Start(0))?;
-            io::copy(spool, &mut file)?;
+            log_limit::copy_tail(spool, &mut file, available - tail_slice.len() as u64)?;
         }
-        file.write_all(self.tail.make_contiguous())
+        file.write_all(tail_slice)
     }
 }
 
@@ -407,6 +466,7 @@ fn save_crash(
     output: &mut LaunchOutput,
     primary: io::Result<PathBuf>,
     temporary: &Path,
+    max: u64,
 ) -> Result<PathBuf, String> {
     let mut save_to = |directory: &Path| -> io::Result<PathBuf> {
         let directory = if directory.is_absolute() {
@@ -429,7 +489,7 @@ fn save_crash(
                 ))
                 .suffix(".log")
                 .tempfile_in(&directory)?;
-            output.write_crash(file.as_file_mut(), detail)?;
+            output.write_crash(file.as_file_mut(), detail, max)?;
             file.as_file().sync_all()?;
             let (_, path) = file.keep().map_err(|error| error.error)?;
             Ok(path)
@@ -821,14 +881,14 @@ mod tests {
         set_log_file(&mut sink, &path, false).unwrap();
         assert!(!path.exists());
         set_log_file(&mut sink, &path, true).unwrap();
-        write_log_record(sink.as_mut().unwrap(), log::Level::Info, "test", "first").unwrap();
+        append_log_record(sink.as_mut().unwrap(), log::Level::Info, "test", "first").unwrap();
         set_log_file(&mut sink, &path, false).unwrap();
         assert!(sink.is_none());
         assert!(fs::read_to_string(&path)
             .unwrap()
             .contains("INFO  test: first"));
         set_log_file(&mut sink, &path, true).unwrap();
-        write_log_record(sink.as_mut().unwrap(), log::Level::Warn, "test", "second").unwrap();
+        append_log_record(sink.as_mut().unwrap(), log::Level::Warn, "test", "second").unwrap();
         set_log_file(&mut sink, &path, false).unwrap();
         let contents = fs::read_to_string(&path).unwrap();
         assert!(contents.contains("INFO  test: first"));
@@ -911,10 +971,22 @@ mod tests {
         output.capture(b"launch-start\n", false);
         output.capture(&vec![b'x'; MEMORY_LIMIT * 2], false);
         output.capture(b"\nraw-native-stderr\n", true);
-        let first =
-            save_crash("first crash", &mut output, Ok(log_dir.clone()), dir.path()).unwrap();
-        let second =
-            save_crash("second crash", &mut output, Ok(log_dir.clone()), dir.path()).unwrap();
+        let first = save_crash(
+            "first crash",
+            &mut output,
+            Ok(log_dir.clone()),
+            dir.path(),
+            log_limit::bytes(log_limit::DEFAULT_KB),
+        )
+        .unwrap();
+        let second = save_crash(
+            "second crash",
+            &mut output,
+            Ok(log_dir.clone()),
+            dir.path(),
+            log_limit::bytes(log_limit::DEFAULT_KB),
+        )
+        .unwrap();
         assert_ne!(first, second);
         assert!(first.is_absolute() && second.is_absolute());
         assert_eq!(first.parent(), Some(log_dir.as_path()));
@@ -933,6 +1005,24 @@ mod tests {
                 0
             );
         }
+    }
+
+    #[test]
+    fn desktop_crash_report_keeps_the_newest_bytes_within_the_limit() {
+        let mut output = LaunchOutput::new();
+        output.capture(b"old startup marker", false);
+        output.capture(&vec![b'x'; 128 * 1024], false);
+        output.capture(b"recent native error", true);
+        let mut file = Vec::new();
+        output
+            .write_crash(&mut file, "exit status: failure", 64 * 1024)
+            .unwrap();
+        assert!(file.len() <= 64 * 1024);
+        let report = String::from_utf8(file).unwrap();
+        assert!(report.contains("exit status: failure"));
+        assert!(report.contains("size limit"));
+        assert!(!report.contains("old startup marker"));
+        assert!(report.ends_with("recent native error"));
     }
 
     #[test]
@@ -956,7 +1046,9 @@ mod tests {
             "exit status: 1\n\nRecent diagnostic: fatal frontend summary"
         );
         let mut file = Vec::new();
-        output.write_crash(&mut file, &summary).unwrap();
+        output
+            .write_crash(&mut file, &summary, log_limit::bytes(log_limit::DEFAULT_KB))
+            .unwrap();
         let file = String::from_utf8(file).unwrap();
         assert!(file.contains(&long_report));
     }
@@ -973,14 +1065,21 @@ mod tests {
             &mut output,
             Ok(blocked.clone()),
             dir.path(),
+            log_limit::bytes(log_limit::DEFAULT_KB),
         )
         .unwrap();
         assert_eq!(fallback.parent(), Some(dir.path()));
         assert!(fs::read_to_string(&fallback)
             .unwrap()
             .ends_with("sample output"));
-        let error =
-            save_crash("forced failure", &mut output, Ok(blocked.clone()), &blocked).unwrap_err();
+        let error = save_crash(
+            "forced failure",
+            &mut output,
+            Ok(blocked.clone()),
+            &blocked,
+            log_limit::bytes(log_limit::DEFAULT_KB),
+        )
+        .unwrap_err();
         assert!(error.contains("Temporary fallback"));
         assert_eq!(fs::read_to_string(blocked).unwrap(), "not a directory");
     }

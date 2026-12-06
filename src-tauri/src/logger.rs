@@ -36,10 +36,23 @@ impl log::Log for TerminalLogger {
                 .target(metadata.target())
                 .build(),
         ) || self.file_level_enabled(level, metadata.target())
+            || (cfg!(mobile)
+                && level <= Level::Info
+                && (level <= Level::Warn || !metadata.target().starts_with("symphonia")))
     }
 
     fn log(&self, record: &log::Record<'_>) {
         let level = terminal_level(record.level(), record.target());
+        #[cfg(mobile)]
+        if level <= Level::Info
+            && (level <= Level::Warn || !record.target().starts_with("symphonia"))
+        {
+            let message = format!("{level} {}: {}", record.target(), record.args());
+            #[cfg(target_os = "android")]
+            crate::android_uri::debug_log(&message);
+            #[cfg(target_os = "ios")]
+            crate::apple_platform::debug_log(&message);
+        }
         let terminal_record = log::Record::builder()
             .args(*record.args())
             .level(level)
@@ -118,6 +131,8 @@ pub fn init() {
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
             desktop,
         };
+        #[cfg(mobile)]
+        let filter = filter.max(log::LevelFilter::Info);
         #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         let filter = if desktop {
             filter.max(log::LevelFilter::Info)

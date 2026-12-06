@@ -25,9 +25,11 @@ import { useI18n } from 'vue-i18n';
 import { useTheme } from 'vuetify';
 import ToastHost from './components/ToastHost.vue';
 import RenderSteps from './components/RenderSteps.vue';
+import MobileCrashAlert from './components/MobileCrashAlert.vue';
 
 import { mainColor, bgColor, subColor } from './colorStore';
 import { routeComponent, renderStepIndex } from './appState';
+import { loadMobileLoggingStatus } from './logging';
 import { isAndroid, isMobile } from './platform';
 import { API_BACKGROUND_URL, backgroundUrl, initializeBackground, refreshApiBackground, fixCurrentBackground } from './background';
 
@@ -166,7 +168,11 @@ function applyThemeColors() {
 // ===== Lifecycle =====
 onMounted(() => {
   void initializeBackground();
-  if (mobile) window.addEventListener('resize', updateMobileInsets, { passive: true });
+  if (mobile) {
+    window.addEventListener('resize', updateMobileInsets, { passive: true });
+    // Settings can retry and show an IPC error if this startup check fails.
+    void loadMobileLoggingStatus().catch(() => {});
+  }
 });
 
 onUnmounted(() => window.removeEventListener('resize', updateMobileInsets));
@@ -183,6 +189,8 @@ watch([mainColor, bgColor, subColor], applyThemeColors, { immediate: true });
     <Teleport to="body">
       <ToastHost :offset="mobile ? 16 + mobileTopInset : 24" />
     </Teleport>
+
+    <MobileCrashAlert v-if="mobile" />
 
     <v-app-bar
       class="glass blur-glass tk-appbar"

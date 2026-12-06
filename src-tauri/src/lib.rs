@@ -18,6 +18,13 @@ pub mod desktop_diagnostics;
 mod desktop_storage;
 pub mod ipc;
 pub mod logger;
+mod log_limit;
+#[cfg(any(mobile, test, feature = "apple-render-check"))]
+mod mobile_diagnostics;
+#[cfg(mobile)]
+mod mobile_log_commands;
+#[cfg(any(target_os = "ios", all(test, unix)))]
+mod mobile_native_crash;
 mod preview;
 #[cfg(any(target_os = "android", target_os = "ios", feature = "apple-render-check"))]
 mod native_preview;
@@ -162,8 +169,13 @@ pub extern "C" fn quad_main() {}
 pub async fn run() -> Result<()> {
     #[cfg(not(mobile))]
     logger::init();
-    #[cfg(target_os = "android")]
-    install_panic_logger();
+    #[cfg(mobile)]
+    {
+        logger::init();
+        #[cfg(target_os = "android")]
+        install_panic_logger();
+        mobile_diagnostics::install_panic_hook();
+    }
 
     //dynamic cpu core
     let num_workers = std::thread::available_parallelism()
@@ -208,6 +220,12 @@ pub async fn run() -> Result<()> {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let cover_dir = None;
             app.manage(TaskQueue::new(cover_dir));
+            #[cfg(mobile)]
+            {
+                let handle = app.handle().clone();
+                // Android path resolution and exit-history JNI require the event loop.
+                tauri::async_runtime::spawn(async move { let _ = mobile_log_commands::prepare(handle).await; });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -240,6 +258,20 @@ pub async fn run() -> Result<()> {
             desktop_commands::desktop_set_logging,
             #[cfg(desktop)]
             desktop_commands::desktop_report_ui_error,
+            #[cfg(desktop)]
+            desktop_commands::set_log_limit,
+            #[cfg(mobile)]
+            mobile_log_commands::set_log_limit,
+            #[cfg(mobile)]
+            mobile_log_commands::mobile_logging_status,
+            #[cfg(mobile)]
+            mobile_log_commands::mobile_set_logging,
+            #[cfg(mobile)]
+            mobile_log_commands::mobile_export_log,
+            #[cfg(mobile)]
+            mobile_log_commands::mobile_acknowledge_crash,
+            #[cfg(mobile)]
+            mobile_log_commands::mobile_report_ui_error,
             set_rpe_dir,
             unset_rpe_dir,
             get_rpe_charts,
@@ -358,6 +390,10 @@ pub async fn run() -> Result<()> {
         if matches!(_event, tauri::RunEvent::Exit) {
             desktop_diagnostics::mark_expected_exit();
         }
+        #[cfg(mobile)]
+        if matches!(_event, tauri::RunEvent::Exit) {
+            mobile_diagnostics::mark_expected_exit();
+        }
     });
 
     Ok(())
@@ -379,6 +415,8 @@ fn is_the_only_instance() -> bool {
 
 #[tauri::command]
 fn exit_program() {
+    #[cfg(mobile)]
+    mobile_diagnostics::mark_expected_exit();
     #[cfg(target_os = "macos")]
     desktop_diagnostics::mark_expected_exit();
     std::process::exit(0);

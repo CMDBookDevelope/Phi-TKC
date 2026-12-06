@@ -15,4 +15,5 @@ android {
 dependencies {
     implementation(project(":tauri-android"))
     implementation("androidx.activity:activity-ktx:1.9.3")
+    implementation("androidx.core:core:1.13.1")
 }

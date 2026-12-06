@@ -77,7 +77,7 @@ pub fn wait_until_active() {
 #[no_mangle]
 pub extern "C" fn phi_tkc_render_lifecycle(active: i32) {
     // A Swift/C caller must never receive a Rust unwind.
-    let _ = std::panic::catch_unwind(|| {
+    let _ = crate::mobile_diagnostics::catch_recoverable(|| {
         if active == 0 {
             // Wake a low-FPS preview before the synchronous GPU checkpoint.
             // UIKit observer order must not postpone background entry.

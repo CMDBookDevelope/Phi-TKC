@@ -65,8 +65,7 @@ pub fn run(request: RenderRequest, on_progress: impl Fn(crate::common::RenderPro
     let cancel = request.request_cancel.clone();
     let mut request = request;
     on_progress(RenderProgress::Preparing);
-    crate::apple_platform::install_logger();
-    let _log = crate::apple_platform::start_render_log(request.output_path.with_extension("log"))?;
+    let _log = crate::apple_platform::start_render_log(request.output_path.with_extension("log"));
     request.output_path = output.path().to_owned();
     normalize_config(&mut request.params.config)?;
     let (vw, vh) = request.params.config.output_resolution()?;

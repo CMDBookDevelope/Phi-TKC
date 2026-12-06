@@ -51,6 +51,7 @@ pub(crate) fn desktop_write_settings(
 pub(crate) struct LoggingStatus {
     enabled: bool,
     path: String,
+    max_kb: u32,
     startup_error: Option<String>,
 }
 
@@ -58,6 +59,7 @@ fn logging_status(path: std::path::PathBuf, startup_error: Option<String>) -> Lo
     LoggingStatus {
         enabled: diagnostics::file_logging_enabled(),
         path: path.display().to_string(),
+        max_kb: diagnostics::max_kb(),
         startup_error,
     }
 }
@@ -91,6 +93,11 @@ pub(crate) fn desktop_set_logging(enabled: bool) -> Result<LoggingStatus, Invoke
         );
     }
     Ok(logging_status(path, diagnostics::startup_logging_error()))
+}
+
+#[tauri::command]
+pub(crate) fn set_log_limit(max_kb: u32) -> Result<u32, InvokeError> {
+    diagnostics::set_max_kb(max_kb).map_err(InvokeError::from_anyhow)
 }
 
 #[tauri::command]

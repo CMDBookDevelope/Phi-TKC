@@ -7,6 +7,12 @@ import PhiTKCNativeBridge
 
 private var lifecycleObservers: [NSObjectProtocol] = []
 
+private extension UInt8 {
+    var isASCIIAlphaNumeric: Bool {
+        (self >= 48 && self <= 57) || (self >= 65 && self <= 90) || (self >= 97 && self <= 122)
+    }
+}
+
 private func installRenderLifecycle() {
     guard Thread.isMainThread else {
         DispatchQueue.main.async { installRenderLifecycle() }
@@ -148,6 +154,58 @@ final class ChartPickerPlugin: Plugin, UIDocumentPickerDelegate {
             } else {
                 self.saveAuthorizedVideo(invoke, url: url, authorization: authorization)
             }
+        }
+    }
+
+    private struct ShareArgs: Decodable { let path: String }
+
+    private func validatedShareURL(_ path: String) throws -> URL {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let cache = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                                 appropriateFor: nil, create: true)
+            .appendingPathComponent("diagnostic-share", isDirectory: true).standardizedFileURL
+        let resolved = url.resolvingSymlinksInPath()
+        guard resolved.deletingLastPathComponent().path == cache.resolvingSymlinksInPath().path,
+              resolved.lastPathComponent == url.lastPathComponent else {
+            throw NSError(domain: "ChartPicker", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Diagnostic logs must be in the app diagnostic-share cache"])
+        }
+        let name = url.lastPathComponent
+        let bytes = Array(name.utf8)
+        let regular = (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+        guard name.hasSuffix(".log"), bytes.count > 4,
+              bytes[0].isASCIIAlphaNumeric,
+              bytes.dropLast(4).allSatisfy({ $0.isASCIIAlphaNumeric || $0 == 46 || $0 == 95 || $0 == 45 }),
+              FileManager.default.fileExists(atPath: url.path),
+              regular else {
+            throw NSError(domain: "ChartPicker", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "Invalid diagnostic log"])
+        }
+        return url
+    }
+
+    @objc public func shareLog(_ invoke: Invoke) {
+        let args: ShareArgs
+        do { args = try invoke.parseArgs(ShareArgs.self) }
+        catch { invoke.reject("Invalid diagnostic log path"); return }
+        let url: URL
+        do { url = try validatedShareURL(args.path) }
+        catch { invoke.reject(error.localizedDescription); return }
+        DispatchQueue.main.async {
+            guard let presenter = self.manager.viewController,
+                  presenter.presentedViewController == nil else {
+                invoke.reject("The app window is unavailable or busy")
+                return
+            }
+            let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+            share.view.accessibilityLabel = "Share diagnostic log"
+            if let popover = share.popoverPresentationController {
+                popover.sourceView = presenter.view
+                popover.sourceRect = CGRect(x: presenter.view.bounds.midX,
+                                             y: presenter.view.bounds.midY, width: 1, height: 1)
+                popover.permittedArrowDirections = []
+            }
+            presenter.present(share, animated: true) { invoke.resolve([:]) }
         }
     }
 

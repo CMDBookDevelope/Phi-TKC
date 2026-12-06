@@ -85,8 +85,7 @@ pub fn run(
     let output = crate::output_guard::OutputGuard::new(&request.output_path)?;
     let cancel = request.request_cancel.clone();
     let mut request = request;
-    crate::android_uri::install_logger();
-    let _log = crate::android_uri::start_render_log(request.output_path.with_extension("log"))?;
+    let _log = crate::android_uri::start_render_log(request.output_path.with_extension("log"));
     request.output_path = output.path().to_owned();
     normalize_config(&mut request.params.config)?;
     let (vw, vh) = request.params.config.output_resolution()?;

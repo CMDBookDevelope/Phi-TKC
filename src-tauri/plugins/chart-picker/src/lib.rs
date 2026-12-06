@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "android", target_os = "ios"))]
+use std::path::Path;
+
 use tauri::{
     plugin::{Builder, TauriPlugin},
     Runtime,
@@ -11,6 +14,41 @@ pub struct ChartPicker<R: Runtime>(tauri::plugin::PluginHandle<R>);
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 impl<R: Runtime> ChartPicker<R> {
+    pub fn share_log(
+        &self,
+        path: impl AsRef<Path>,
+    ) -> Result<(), tauri::plugin::mobile::PluginInvokeError> {
+        self.0
+            .run_mobile_plugin::<serde_json::Value>(
+                "shareLog",
+                serde_json::json!({
+                    "path": path.as_ref().to_string_lossy()
+                }),
+            )
+            .map(|_| ())
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn previous_exit_reason(
+        &self,
+        pid: i32,
+        started_at_ms: i64,
+    ) -> Result<Option<bool>, tauri::plugin::mobile::PluginInvokeError> {
+        #[derive(serde::Deserialize)]
+        struct Response {
+            value: Option<bool>,
+        }
+        self.0
+            .run_mobile_plugin(
+                "previousExitReason",
+                serde_json::json!({
+                    "pid": pid,
+                    "startedAtMs": started_at_ms,
+                }),
+            )
+            .map(|response: Response| response.value)
+    }
+
     pub fn preview(
         &self,
         session: u64,
@@ -32,13 +70,19 @@ impl<R: Runtime> ChartPicker<R> {
             .run_mobile_plugin("saveVideo", serde_json::json!({ "path": path }))
     }
     #[cfg(target_os = "android")]
-    pub fn assets(&self, for_render: bool) -> Result<String, tauri::plugin::mobile::PluginInvokeError> {
+    pub fn assets(
+        &self,
+        for_render: bool,
+    ) -> Result<String, tauri::plugin::mobile::PluginInvokeError> {
         #[derive(serde::Deserialize)]
         struct Response {
             path: String,
         }
         self.0
-            .run_mobile_plugin::<Response>("prepareAssets", serde_json::json!({ "saveVideo": for_render }))
+            .run_mobile_plugin::<Response>(
+                "prepareAssets",
+                serde_json::json!({ "saveVideo": for_render }),
+            )
             .map(|response| response.path)
     }
 
@@ -50,7 +94,10 @@ impl<R: Runtime> ChartPicker<R> {
         self.pick_document("pickVideo")
     }
 
-    fn pick_document(&self, command: &str) -> Result<Option<String>, tauri::plugin::mobile::PluginInvokeError> {
+    fn pick_document(
+        &self,
+        command: &str,
+    ) -> Result<Option<String>, tauri::plugin::mobile::PluginInvokeError> {
         #[derive(serde::Deserialize)]
         struct Response {
             path: Option<String>,

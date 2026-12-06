@@ -1,12 +1,17 @@
 package com.cnmdbook.chartpicker
 
 import android.app.Activity
+import android.app.ActivityManager
+import android.app.Application
+import android.app.ApplicationExitInfo
 import android.Manifest
+import android.content.ClipData
 import android.content.Intent
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.activity.result.ActivityResult
+import androidx.core.content.FileProvider
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.Permission
@@ -27,6 +32,80 @@ class ChartPickerPlugin(private val activity: Activity) : Plugin(activity) {
 
     private val importer = Executors.newSingleThreadExecutor()
     private var preview: PreviewDialog? = null
+
+    private fun shareFile(args: org.json.JSONObject): File {
+        val path = args.optString("path", "")
+        val file = File(path)
+        val shareDir = File(activity.cacheDir, "diagnostic-share")
+        val shareRoot = shareDir.canonicalFile
+        val canonical = file.canonicalFile
+        check(canonical.parentFile == shareRoot) { "Diagnostic logs must be in the app diagnostic-share cache" }
+        check(canonical.name.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]*\\.log"))) {
+            "Invalid diagnostic log name"
+        }
+        check(canonical.isFile) { "Diagnostic log is unavailable" }
+        return canonical
+    }
+
+    @Command
+    fun shareLog(invoke: Invoke) {
+        val file = try { shareFile(invoke.getArgs()) } catch (error: Exception) {
+            invoke.reject(error.message ?: "Invalid diagnostic log")
+            return
+        }
+        activity.runOnUiThread {
+            try {
+                val uri = FileProvider.getUriForFile(
+                    activity,
+                    "${activity.packageName}.chartpicker.fileprovider",
+                    file
+                )
+                val intent = Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(Intent.EXTRA_STREAM, uri)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                intent.clipData = ClipData.newRawUri("Diagnostic log", uri)
+                activity.startActivity(Intent.createChooser(intent, "Share diagnostic log"))
+                invoke.resolve(JSObject())
+            } catch (error: Exception) {
+                invoke.reject(error.message ?: "Unable to open the system share sheet")
+            }
+        }
+    }
+
+    @Command
+    fun previousExitReason(invoke: Invoke) {
+        val args = invoke.getArgs()
+        val pid = args.optInt("pid", -1)
+        val startedAtMs = args.optLong("startedAtMs", -1L)
+        if (pid <= 0 || startedAtMs < 0L) {
+            invoke.reject("Invalid process identity")
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            invoke.resolve(JSObject().put("value", org.json.JSONObject.NULL))
+            return
+        }
+        try {
+            val manager = activity.getSystemService(ActivityManager::class.java)
+            // Historical PIDs may be reused. The first exit for this process
+            // after its recorded start belongs to the previous app session.
+            val processName = Application.getProcessName()
+            val exit = manager?.getHistoricalProcessExitReasons(activity.packageName, pid, 32)
+                ?.filter { it.pid == pid && it.processName == processName && it.timestamp >= startedAtMs }
+                ?.minByOrNull { it.timestamp }
+            val reason = exit?.reason
+            val crashed = when (reason) {
+                null, ApplicationExitInfo.REASON_UNKNOWN -> org.json.JSONObject.NULL
+                ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE,
+                ApplicationExitInfo.REASON_ANR -> true
+                else -> false
+            }
+            invoke.resolve(JSObject().put("value", crashed))
+        } catch (error: Exception) {
+            invoke.reject(error.message ?: "Unable to read process exit history")
+        }
+    }
 
     @Command
     fun preview(invoke: Invoke) {

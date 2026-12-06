@@ -16,7 +16,16 @@ en:
     logging:
       label: "Write diagnostic log"
       help: "Off by default. Turning it off keeps existing logs. Crash logs are saved even when this is off."
+      mobileLabel: "Collect diagnostic logs"
+      mobileHelp: "Off by default. Basic crash diagnostics are still saved on this device. Nothing is uploaded automatically."
       failed: "File logging: {error}"
+      limit: "Maximum log size (KB)"
+      limitSave: "Save log limit"
+      limitSaved: "Log limit saved: {size} KB"
+      limitInvalid: "Enter a whole number from {min} to {max} KB."
+      limitFailed: "Could not save the log limit: {error}"
+      share: "Share Log"
+      shareFailed: "Could not share a log: {error}"
     server:
       label: "Render server"
       host: "Bind address"
@@ -99,7 +108,16 @@ zh-CN:
     logging:
       label: "写入诊断日志"
       help: "默认关闭，关闭时保留已有日志。即使关闭，崩溃时也会自动保存本次日志。"
+      mobileLabel: "收集诊断日志"
+      mobileHelp: "默认关闭。基本崩溃诊断仍会保存到本机，不会自动上传。"
       failed: "文件日志：{error}"
+      limit: "日志大小上限（KB）"
+      limitSave: "保存日志上限"
+      limitSaved: "已保存日志上限：{size} KB"
+      limitInvalid: "请输入 {min} 到 {max} KB 之间的整数。"
+      limitFailed: "无法保存日志上限：{error}"
+      share: "分享日志"
+      shareFailed: "无法分享日志：{error}"
     server:
       label: "渲染服务器"
       host: "监听地址"
@@ -182,6 +200,7 @@ import { i18n } from './i18n';
 import { getSetting, saveSettings } from './settingsStore';
 import { mainColor, bgColor, subColor, setThemeColors } from './colorStore';
 import { isAndroid, isMobile } from './platform';
+import { DEFAULT_LOG_LIMIT_KB, MIN_LOG_LIMIT_KB, MAX_LOG_LIMIT_KB, type LoggingStatus, mobileLoggingStatus, loadMobileLoggingStatus, setMobileLogging, setLogLimit, exportMobileLog } from './logging';
 import { OptionSelect, OptionSwitch, OptionTextField } from '@/components/optionControls';
 import PlatformColorPicker from './components/PlatformColorPicker.vue';
 import { extractThemeColors } from './themeColor.js';
@@ -606,34 +625,89 @@ async function openRemoteWebUI() {
   }
 }
 
-type LoggingStatus = { enabled: boolean; path: string; startupError: string | null };
-const loggingStatus = ref<LoggingStatus>();
+const desktopLoggingStatus = ref<LoggingStatus>();
+const loggingStatus = computed(() => mobile ? mobileLoggingStatus.value : desktopLoggingStatus.value);
 const loggingChecked = ref(false);
 const loggingBusy = ref(false);
 const loggingError = ref('');
+const logLimitInput = ref(String(DEFAULT_LOG_LIMIT_KB));
+const logLimitBusy = ref(false);
+const logLimitError = ref('');
+const logLimitSaved = ref<number>();
+const shareLogBusy = ref(false);
+const shareLogError = ref('');
 
 async function refreshLoggingStatus() {
   try {
-    loggingStatus.value = await invoke<LoggingStatus>('desktop_logging_status');
-    loggingChecked.value = loggingStatus.value.enabled;
+    const status = mobile
+      ? await loadMobileLoggingStatus()
+      : (desktopLoggingStatus.value = await invoke<LoggingStatus>('desktop_logging_status'));
+    loggingChecked.value = status.enabled;
+    logLimitInput.value = String(status.maxKb);
   } catch (error) {
     loggingError.value = String(error);
   }
 }
 
 async function toggleLogging(enabled: boolean | null) {
-  if (loggingBusy.value || enabled === null) return;
+  if (loggingBusy.value || logLimitBusy.value || !loggingStatus.value || enabled === null) return;
   loggingBusy.value = true;
   loggingError.value = '';
   loggingChecked.value = enabled;
   try {
-    loggingStatus.value = await invoke<LoggingStatus>('desktop_set_logging', { enabled });
-    loggingChecked.value = loggingStatus.value.enabled;
+    if (mobile) {
+      await setMobileLogging(enabled);
+    } else {
+      desktopLoggingStatus.value = await invoke<LoggingStatus>('desktop_set_logging', { enabled });
+    }
   } catch (error) {
-    loggingChecked.value = loggingStatus.value?.enabled ?? false;
     loggingError.value = String(error);
   } finally {
+    loggingChecked.value = loggingStatus.value?.enabled ?? false;
     loggingBusy.value = false;
+  }
+}
+
+function updateLogLimit(value: string) {
+  logLimitInput.value = value;
+  logLimitError.value = '';
+  logLimitSaved.value = undefined;
+}
+
+async function saveLogLimit() {
+  if (loggingBusy.value || logLimitBusy.value || !loggingStatus.value) return;
+  const input = logLimitInput.value.trim();
+  const maxKb = Number(input);
+  logLimitSaved.value = undefined;
+  if (!/^\d+$/.test(input) || !Number.isInteger(maxKb) || maxKb < MIN_LOG_LIMIT_KB || maxKb > MAX_LOG_LIMIT_KB) {
+    logLimitError.value = t('settings.logging.limitInvalid', { min: MIN_LOG_LIMIT_KB, max: MAX_LOG_LIMIT_KB });
+    return;
+  }
+
+  logLimitBusy.value = true;
+  logLimitError.value = '';
+  try {
+    const actualKb = await setLogLimit(maxKb);
+    logLimitInput.value = String(actualKb);
+    if (desktopLoggingStatus.value) desktopLoggingStatus.value.maxKb = actualKb;
+    logLimitSaved.value = actualKb;
+  } catch (error) {
+    logLimitError.value = t('settings.logging.limitFailed', { error: String(error) });
+  } finally {
+    logLimitBusy.value = false;
+  }
+}
+
+async function shareLog() {
+  if (shareLogBusy.value || !loggingStatus.value) return;
+  shareLogBusy.value = true;
+  shareLogError.value = '';
+  try {
+    await exportMobileLog(false);
+  } catch (error) {
+    shareLogError.value = t('settings.logging.shareFailed', { error: String(error) });
+  } finally {
+    shareLogBusy.value = false;
   }
 }
 
@@ -660,8 +734,8 @@ onMounted(() => {
     if (remoteConnected.value && remoteAddress.value) void connectRemote();
   } else {
     void refreshServer();
-    void refreshLoggingStatus();
   }
+  void refreshLoggingStatus();
 });
 
 onUnmounted(stopWatching);
@@ -689,19 +763,54 @@ onUnmounted(stopWatching);
           @update:model-value="applyLocale" />
       </div>
 
-      <!-- Local diagnostics (desktop only). -->
-      <div v-if="!mobile" class="md3-card glass fluent-glass" v-glass>
+      <div class="md3-card glass fluent-glass" v-glass>
         <OptionSwitch
           :model-value="loggingChecked"
-          :label="t('settings.logging.label')"
-          :disabled="loggingBusy || !loggingStatus"
+          :label="t(mobile ? 'settings.logging.mobileLabel' : 'settings.logging.label')"
+          :disabled="loggingBusy || logLimitBusy || !loggingStatus"
           hide-details
           @update:model-value="toggleLogging" />
-        <p v-if="loggingStatus?.path" class="server-status">{{ loggingStatus.path }}</p>
-        <p class="server-status">{{ t('settings.logging.help') }}</p>
+        <p v-if="!mobile && loggingStatus?.path" class="server-status">{{ loggingStatus.path }}</p>
+        <p class="server-status">{{ t(mobile ? 'settings.logging.mobileHelp' : 'settings.logging.help') }}</p>
         <p v-if="loggingError || loggingStatus?.startupError" class="server-status bad" role="status">
           {{ t('settings.logging.failed', { error: loggingError || loggingStatus?.startupError }) }}
         </p>
+
+        <form class="log-limit-form" @submit.prevent="saveLogLimit">
+          <OptionTextField
+            :model-value="logLimitInput"
+            :label="t('settings.logging.limit')"
+            :error-messages="logLimitError"
+            :disabled="logLimitBusy || !loggingStatus"
+            autocomplete="off"
+            inputmode="numeric"
+            density="compact"
+            variant="outlined"
+            hide-details="auto"
+            @update:model-value="updateLogLimit" />
+          <div class="server-actions">
+            <v-btn
+              type="submit"
+              color="primary"
+              variant="tonal"
+              :disabled="loggingBusy || logLimitBusy || !loggingStatus">
+              {{ t('settings.logging.limitSave') }}
+            </v-btn>
+            <v-btn
+              v-if="mobile"
+              type="button"
+              variant="tonal"
+              prepend-icon="mdi-share-variant"
+              :disabled="shareLogBusy || !loggingStatus"
+              @click="shareLog">
+              {{ t('settings.logging.share') }}
+            </v-btn>
+          </div>
+          <p v-if="logLimitSaved !== undefined" class="server-status ok" role="status">
+            {{ t('settings.logging.limitSaved', { size: logLimitSaved }) }}
+          </p>
+          <p v-if="shareLogError" class="server-status bad" role="status">{{ shareLogError }}</p>
+        </form>
       </div>
 
       <!-- Render server: desktop only (phones cannot host renders) -->
@@ -1066,6 +1175,9 @@ onUnmounted(stopWatching);
   font-size: 0.78rem;
   opacity: 0.65;
   line-height: 1.5;
+}
+.log-limit-form {
+  margin-top: 12px;
 }
 .server-actions {
   display: flex;

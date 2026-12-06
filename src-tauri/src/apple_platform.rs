@@ -1,6 +1,6 @@
 //! File logging for the in-process Apple renderer.
-use anyhow::Result;
-use std::{io::Write, path::PathBuf, sync::Mutex};
+#[cfg(any(target_os = "ios", feature = "apple-render-check"))]
+use std::{path::PathBuf, sync::Mutex};
 #[cfg(target_os = "ios")]
 static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
 
@@ -73,46 +73,36 @@ mod tests {
     }
 }
 
-static LOG_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
-pub struct RenderLog;
-static LOGGER: NativeLogger = NativeLogger;
-struct NativeLogger;
-impl log::Log for NativeLogger {
-    fn enabled(&self, metadata: &log::Metadata) -> bool {
-        metadata.level() <= log::Level::Info
-    }
-    fn log(&self, record: &log::Record) {
-        if self.enabled(record.metadata()) {
-            debug_log(&format!("[{}] {}", record.level(), record.args()));
-        }
-    }
-    fn flush(&self) {}
-}
+#[cfg(any(target_os = "ios", feature = "apple-render-check"))]
+static RENDER_LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
+#[cfg(any(target_os = "ios", feature = "apple-render-check"))]
+pub(crate) struct RenderLog;
+#[cfg(any(target_os = "ios", feature = "apple-render-check"))]
 impl Drop for RenderLog {
     fn drop(&mut self) {
-        if let Ok(mut path) = LOG_PATH.lock() {
-            *path = None;
+        if let Ok(mut file) = RENDER_LOG.lock() {
+            *file = None;
         }
     }
 }
-pub fn install_logger() {
-    if log::set_logger(&LOGGER).is_ok() {
-        log::set_max_level(log::LevelFilter::Info);
+#[cfg(any(target_os = "ios", feature = "apple-render-check"))]
+pub(crate) fn start_render_log(path: PathBuf) -> Option<RenderLog> {
+    if !crate::mobile_diagnostics::collection_enabled() {
+        return None;
     }
+    let file = std::fs::OpenOptions::new().create_new(true).read(true).write(true).open(path).ok()?;
+    *RENDER_LOG.lock().ok()? = Some(file);
+    Some(RenderLog)
 }
-pub fn start_render_log(path: PathBuf) -> Result<RenderLog> {
-    std::fs::File::create(&path)?;
-    *LOG_PATH
-        .lock()
-        .map_err(|_| anyhow::anyhow!("render log lock poisoned"))? = Some(path);
-    Ok(RenderLog)
-}
-pub fn debug_log(message: &str) {
+#[cfg(any(target_os = "ios", feature = "apple-render-check"))]
+pub(crate) fn debug_log(message: &str) {
     eprintln!("{message}");
-    if let Ok(path) = LOG_PATH.lock() {
-        if let Some(path) = path.as_ref() {
-            if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(path) {
-                let _ = writeln!(file, "{message}");
+    crate::mobile_diagnostics::append(message);
+    if crate::mobile_diagnostics::collection_enabled() {
+        let limit = crate::log_limit::bytes(crate::mobile_diagnostics::max_kb());
+        if let Ok(mut slot) = RENDER_LOG.lock() {
+            if let Some(file) = slot.as_mut() {
+                let _ = crate::log_limit::append_tail(file, format!("{message}\n").as_bytes(), limit);
             }
         }
     }

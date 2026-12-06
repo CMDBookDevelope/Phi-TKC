@@ -18,6 +18,7 @@ const PRESETS_FILE: &str = "presets.yml";
 const LEGACY_PRESETS_FILE: &str = "presets.json";
 const LEGACY_RPE_FILE: &str = "rpe_path.txt";
 const FILE_LOGGING_KEY: &str = "fileLogging";
+const LOG_LIMIT_KEY: &str = "logLimitKb";
 const RPE_PATH_KEY: &str = "rpePath";
 const SETTINGS_IMPORTED_KEY: &str = "_legacySettingsImported";
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -159,7 +160,10 @@ fn write_yaml_map(path: &Path, map: &Mapping, replace: bool) -> Result<()> {
 }
 
 fn reserved_setting(key: &str) -> bool {
-    matches!(key, FILE_LOGGING_KEY | RPE_PATH_KEY | SETTINGS_IMPORTED_KEY)
+    matches!(
+        key,
+        FILE_LOGGING_KEY | LOG_LIMIT_KEY | RPE_PATH_KEY | SETTINGS_IMPORTED_KEY
+    )
 }
 
 fn ensure_frontend_key(key: &str) -> Result<()> {
@@ -284,6 +288,32 @@ fn file_logging_enabled_at(path: &Path) -> Result<bool> {
 
 pub(crate) fn file_logging_enabled() -> Result<bool> {
     with_config(file_logging_enabled_at)
+}
+
+pub(crate) fn log_limit_kb() -> Result<u32> {
+    with_config(|path| {
+        let config = read_config(path)?;
+        let Some(value) = config
+            .as_ref()
+            .and_then(|map| map.get(yaml_key(LOG_LIMIT_KEY)))
+        else {
+            return Ok(crate::log_limit::DEFAULT_KB);
+        };
+        let kb = value
+            .as_u64()
+            .and_then(|number| u32::try_from(number).ok())
+            .context("logLimitKb must be a whole number")?;
+        Ok(crate::log_limit::validate_kb(kb)?)
+    })
+}
+
+pub(crate) fn set_log_limit_kb(kb: u32) -> Result<()> {
+    let kb = crate::log_limit::validate_kb(kb)?;
+    with_config(|path| {
+        update_config_at(path, |config| {
+            config.insert(yaml_key(LOG_LIMIT_KEY), YamlValue::Number(kb.into()));
+        })
+    })
 }
 
 fn set_file_logging_at(path: &Path, enabled: bool) -> Result<()> {
