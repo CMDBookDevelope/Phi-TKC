@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Phi-TKC Render Server · Sign in</title>
+<style>
+:root { color-scheme: dark; font: 1em system-ui, sans-serif; }
+body { margin: 0; background: #171824; color: #eff2fe; }
+main { max-width: 29em; margin: 10vh auto; padding: 2em; }
+h1 { margin: 0 0 .5em; }
+p { line-height: 1.5; }
+form { display: grid; gap: .8em; }
+input,button { box-sizing: border-box; width: 100%; font: inherit; border: 1px solid #a7b1c7; border-radius: .55em; padding: .75em; }
+button { background: #aac6ff; border-color: #aac6ff; color: #101523; cursor: pointer; }
+.error { color: #ffb5b5; }
+.error:empty { display: none; }
+</style>
+<main>
+<h1>Phi-TKC Render Server</h1>
+<p>Enter the server access token to continue.<br><span lang="zh-CN">输入访问令牌后进入渲染界面。</span></p>
+<p class="error" role="alert">%%ERROR%%</p>
+<form method="post" action="/login">
+<input type="hidden" name="next" value="%%NEXT%%">
+<label for="token">Access token / 访问令牌</label>
+<input id="token" type="password" name="token" required maxlength="256" autocomplete="current-password" spellcheck="false">
+<button type="submit">Sign in / 登录</button>
+</form>
+<p>Use a trusted network or HTTPS. / 请使用可信网络或 HTTPS。</p>
+</main>
+</html>

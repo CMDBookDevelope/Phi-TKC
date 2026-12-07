@@ -203,26 +203,36 @@ Phi-TKC -i song.pez --result --ending 5
 电脑端也可以直接在「设置 → 渲染服务器」里点「启动服务器」。
 
 ```bash
-# 只允许本机访问（默认）
+# 默认只监听本机；浏览器直接打开 http://127.0.0.1:6787/
 Phi-TKC server
 
-# 允许局域网内的手机连接
+# 局域网访问：先在终端设置随机令牌，再保留 0.0.0.0 监听
+read -rsp 'Render server token: ' PHI_TKC_SERVER_TOKEN; echo
+export PHI_TKC_SERVER_TOKEN
 Phi-TKC server --host 0.0.0.0 --port 6787
+unset PHI_TKC_SERVER_TOKEN
 ```
+
+非本机监听必须配置访问令牌（16–256 个不含空格的可打印 ASCII 字符，建议使用至少 32 个随机字符）。
+也可在电脑端「设置 → 渲染服务器」填写。浏览器打开 `http://<电脑IP>:6787/` 后在登录页输入令牌；
+手机 App 在「设置 → 远程渲染器」填写地址和同一令牌，退出 App 后需重新输入。令牌不会保存在浏览器 URL、
+下载链接或 App 配置中。普通 HTTP 不加密，仅用于可信网络；跨网请使用 HTTPS 反向代理或 VPN，不建议直接暴露到公网。
 
 | 地址 | 用途 |
 |------|------|
-| `http://<电脑IP>:6787/` | WebUI：选谱面、提交、看任务、下载（按 UA 自动适配桌面/手机） |
-| `ws://<电脑IP>:6787/render` | WebSocket：每 500 ms 推送任务列表与进度 |
-| `http://<电脑IP>:6787/api/status` | 服务端状态 JSON |
-| `http://<电脑IP>:6787/api/jobs` | 任务列表 JSON |
-| `POST http://<电脑IP>:6787/api/render` | multipart 上传谱面并提交渲染 |
-| `http://<电脑IP>:6787/api/jobs/{id}` | 单个任务状态 |
-| `http://<电脑IP>:6787/api/jobs/{id}/download` | 下载渲染结果 |
-| `POST http://<电脑IP>:6787/api/jobs/{id}/cancel` | 取消任务 |
+| `GET /` | 浏览器渲染界面，按需跳转 `/login` |
+| `GET /render`（WebSocket） | 网页任务与进度推送 |
+| `GET /api/status` | 服务端状态 |
+| `GET /api/jobs` | 任务列表 |
+| `POST /api/render` | `multipart/form-data` 上传并提交渲染 |
+| `GET /api/jobs/{id}` | 单个任务状态 |
+| `GET /api/jobs/{id}/download` | 下载渲染结果 |
+| `POST /api/jobs/{id}/cancel` | 取消任务 |
 
-手机 App 的入口在「设置 → 远程渲染器」：填 `IP:端口`，测试连接后会通过 WebSocket 实时显示任务列表。
-注意手机和电脑要在同一局域网，且电脑防火墙放行 6787。
+API 客户端发送 `Authorization: Bearer <令牌>`，浏览器使用登录会话。服务同时运行一个渲染任务，
+最多接纳两个上传或待处理任务，忙时返回 `503`。单次上传合计不超过 256 MiB，谱面 ZIP 不超过 128 MiB。
+完成结果最多保留一小时，并可能因 12 条任务上限或 2 GiB 结果配额而提前回收；请及时下载。停止服务会清理本次临时文件。
+远程上传的背景视频限独立 MP4/MOV、WebM/MKV 文件，不接受播放列表或用户上传的自定义 GPU 着色器。
 
 ## 项目结构
 

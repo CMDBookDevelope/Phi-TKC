@@ -133,7 +133,10 @@ import { toast } from './common';
 import moment from 'moment';
 import { toastError } from './common';
 import { isMobile } from './platform';
-import { getSetting } from './settingsStore';
+import {
+  configuredRemoteBase, managedAccessToken, managedServerBase, remoteAccessToken, serverDownloadUrl,
+  type ManagedServerStatus,
+} from './renderServerConnection';
 import RenderProgressBar from './components/RenderProgressBar.vue';
 import RenderProgressCircular from './components/RenderProgressCircular.vue';
 
@@ -167,12 +170,6 @@ interface ServerSource {
   serverId?: string;
   jobs: RemoteJob[];
 }
-interface ManagedServerStatus {
-  running: boolean;
-  host: string;
-  port: number;
-  serverId?: string | null;
-}
 const serverSources = ref<ServerSource[]>([]);
 const serverErrors = ref<{ base: string; error: string }[]>([]);
 const canceling = ref(new Set<string>());
@@ -196,39 +193,15 @@ async function updateList() {
   }
 }
 
-// The connected server's jobs are merged into the same list. `localStorage` is
-// re-read on every tick so connecting/disconnecting in Settings is picked up
-// without a restart (the same window does not get a `storage` event).
-// `localStorage` stores what the user typed ("192.168.1.10:6787"); reqwest
-// needs an absolute URL, so the scheme is added here like Settings does.
-function normalizeBase(raw: string): string {
-  let value = raw.trim().replace(/\/+$/, '');
-  if (!value) return '';
-  if (!/^https?:\/\//i.test(value)) value = `http://${value}`;
-  try { return new URL(value).toString().replace(/\/+$/, ''); } catch { return value; }
-}
-
-function configuredRemote(): string {
-  return getSetting('remoteConnected')
-    ? normalizeBase(getSetting('remoteRenderer') || '') : '';
-}
-
-function managedBase(server: ManagedServerStatus): string {
-  let host = server.host.replace(/^\[|\]$/g, '');
-  if (host === '0.0.0.0' || host === '*') host = '127.0.0.1';
-  if (host === '::') host = '::1';
-  return normalizeBase(`http://${host.includes(':') ? `[${host}]` : host}:${server.port}`);
-}
-
 async function updateServers() {
   const generation = ++sourceGeneration;
-  const remote = configuredRemote();
+  const remote = configuredRemoteBase();
   const sources: ServerSource[] = [];
   const errors: { base: string; error: string }[] = [];
   try {
     const local = await invoke<ManagedServerStatus | null>('render_server_status');
     if (local?.running) sources.push({
-      base: managedBase(local), kind: 'local-server', serverId: local.serverId || undefined, jobs: [],
+      base: managedServerBase(local), kind: 'local-server', serverId: local.serverId || undefined, jobs: [],
     });
   } catch (e) {
     errors.push({ base: t('source-local-server'), error: String(e) });
@@ -243,7 +216,9 @@ async function updateServers() {
       const cacheKey = `${local.serverId} ${remote}`;
       if (!identityCache.has(cacheKey)) {
         try {
-          const status = await invoke<{ serverId?: string }>('remote_status', { base: remote });
+          const status = await invoke<{ serverId?: string }>('remote_status', {
+            base: remote, accessToken: remoteAccessToken(remote),
+          });
           identityCache.set(cacheKey, status?.serverId || null);
         } catch { /* older/offline servers can still be queried for jobs below */ }
       }
@@ -255,13 +230,19 @@ async function updateServers() {
   }
   await Promise.all(sources.map(async (source) => {
     try {
-      const list = await invoke<RemoteJob[]>('remote_jobs', { base: source.base });
+      const accessToken = source.kind === 'local-server'
+        ? managedAccessToken(source.base, source.serverId)
+        : remoteAccessToken(source.base);
+      const list = await invoke<RemoteJob[]>('remote_jobs', {
+        base: source.base, accessToken,
+        managedServerId: source.kind === 'local-server' ? source.serverId : undefined,
+      });
       source.jobs = Array.isArray(list) ? list : [];
     } catch (e) {
       errors.push({ base: source.base, error: String((e as Error)?.message || e) });
     }
   }));
-  if (stopped || generation !== sourceGeneration || remote !== configuredRemote()) return;
+  if (stopped || generation !== sourceGeneration || remote !== configuredRemoteBase()) return;
   serverSources.value = sources;
   serverErrors.value = errors;
 }
@@ -344,6 +325,7 @@ interface Row {
   task?: Task;
   job?: RemoteJob;
   jobBase?: string;
+  serverId?: string;
 }
 
 // Union of this device's queue and the connected server's jobs. Local tasks
@@ -380,6 +362,7 @@ const rows = computed<Row[]>(() => {
       status: remoteStatus(job),
       job,
       jobBase: server.base,
+      serverId: server.serverId,
     });
   }
   return out;
@@ -451,7 +434,11 @@ async function cancelRow(row: Row) {
     if (row.source === 'local' && row.task) {
       await invoke('cancel_task', { id: row.task.id });
     } else if (row.job && row.jobBase) {
-      await invoke('remote_cancel', { base: row.jobBase, id: row.job.id });
+      const managedServerId = row.source === 'local-server' ? row.serverId : undefined;
+      const accessToken = row.source === 'local-server'
+        ? managedAccessToken(row.jobBase, managedServerId)
+        : remoteAccessToken(row.jobBase);
+      await invoke('remote_cancel', { base: row.jobBase, id: row.job.id, accessToken, managedServerId });
     }
     await Promise.all([updateList(), updateServers()]);
   } catch (e) {
@@ -553,9 +540,10 @@ function suppressClickAfterSwipe(event: MouseEvent, row: Row) {
 }
 
 async function downloadRemote(row: Row) {
-  if (!row.job?.download || !row.jobBase) return;
+  const url = row.job?.download && row.jobBase && serverDownloadUrl(row.jobBase, row.job.download);
+  if (!url) return;
   try {
-    await openUrl(`${row.jobBase}${row.job.download}`);
+    await openUrl(url);
   } catch (e) {
     toastError(e);
   }

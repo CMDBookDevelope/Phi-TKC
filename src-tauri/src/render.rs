@@ -1888,6 +1888,11 @@ async fn render_impl(
         }
     let music: Result<_> = async { AudioClip::new(fs.load_file(&info.music).await?) }.await;
     let music = music.with_context(|| tl!("load-music-failed"))?;
+    let server_render = std::env::var_os("PHI_TKC_SERVER_RENDER").is_some_and(|value| value == "1");
+    let track_length = music.length() as f64;
+    if server_render && (!(0.0..=900.0).contains(&track_length) || !(-30.0..=30.0).contains(&chart.offset)) {
+        anyhow::bail!("Remote rendering supports music up to 15 minutes and chart offsets within 30 seconds");
+    }
     let rhythm_strip = if params.config.rhythm_analysis {
         let cover = fs.load_file(&info.illustration).await?;
         Some(RhythmStrip::from_chart_bytes_with_audio(
@@ -1898,7 +1903,6 @@ async fn render_impl(
         None
     };
     let ending = ld!("ending.mp3");
-    let track_length = music.length() as f64;
     let sfx_click = ld!("click.ogg");
     let sfx_drag = ld!("drag.ogg");
     let sfx_flick = ld!("flick.ogg");
@@ -1948,6 +1952,10 @@ async fn render_impl(
     //debug!("======================================");
 
     let audio_buffer_length = video_length + audio_delay.abs();
+    if server_render && (!(0.0..=960.0).contains(&audio_buffer_length)
+        || !(0.0..=120_000.0).contains(&(video_length * fps_f64))) {
+        anyhow::bail!("Remote output exceeds the duration or frame count limit");
+    }
     let mut output = vec![0.0_f32; (audio_buffer_length * sample_rate_f64).ceil() as usize * 2];
     
     let ss = if params.config.disable_loading { O } else { 0.1 };

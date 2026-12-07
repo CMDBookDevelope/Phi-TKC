@@ -1,6 +1,6 @@
 [package]
 name = "Phi-TKC"
-version = "1.4.4"
+version = "1.4.5"
 description = "Phi-TKC"
 authors = ["Mivik", "Link", "CNMDBook"]
 license = "GPL-v3"
@@ -8,6 +8,9 @@ repository = "https://github.com/CMDBookDevelope/Phi-TKC"
 default-run = "Phi-TKC"
 edition = "2021"
 rust-version = "1.77.2"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -22,7 +25,9 @@ half = "2.7"
 axum = { version = "0.8", features = ["multipart", "ws"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tower-http = { version = "0.6", features = ["cors"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+getrandom = "0.3"
+subtle = "2.6"
 futures = "0.3"
 log = "0.4"
 rayon = "1.5"

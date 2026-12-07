@@ -3,50 +3,121 @@
 //! A unique directory beside the destination owns every partial file, including
 //! nested renderer/encoder temporary files. Callers must close and join their
 //! writers before dropping this guard. Never clean a guessed destination path.
-use std::{io, path::{Path, PathBuf}};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 pub(crate) struct OutputGuard {
-    directory: tempfile::TempDir,
+    directory: Option<tempfile::TempDir>,
     working: PathBuf,
     destination: PathBuf,
+    parent: PathBuf,
+    #[cfg(unix)]
+    parent_identity: (u64, u64),
+}
+
+#[cfg(unix)]
+fn identity(directory: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (directory.dev(), directory.ino())
 }
 
 impl OutputGuard {
     pub(crate) fn new(destination: &Path) -> io::Result<Self> {
-        // Reject an existing file (including dangling symlinks) before launching
-        // an encoder. The publish operation also checks atomically for races.
-        match std::fs::symlink_metadata(destination) {
-            Ok(_) => return Err(io::Error::new(io::ErrorKind::AlreadyExists,
-                format!("output already exists: {}", destination.display()))),
+        let name = destination.file_name().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "output has no file name")
+        })?;
+        let parent = destination
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        // Resolve the path once (including legitimate parent symlinks), so a
+        // later retarget of the user's link cannot redirect publishing or cleanup.
+        let parent = parent.canonicalize()?;
+        let destination = parent.join(name);
+        #[cfg(unix)]
+        let parent_identity = identity(&fs::metadata(&parent)?);
+        match fs::symlink_metadata(&destination) {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!("output already exists: {}", destination.display()),
+                ))
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let parent = destination.parent().filter(|path| !path.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let directory = tempfile::Builder::new().prefix(".phi-tkc-output-").tempdir_in(parent)?;
-        let name = destination.file_name().ok_or_else(||
-            io::Error::new(io::ErrorKind::InvalidInput, "output has no file name"))?;
+        let directory = tempfile::Builder::new()
+            .prefix(".phi-tkc-output-")
+            .tempdir_in(&parent)?;
         let working = directory.path().join(name);
-        Ok(Self { directory, working, destination: destination.to_owned() })
+        Ok(Self {
+            directory: Some(directory),
+            working,
+            destination,
+            parent,
+            #[cfg(unix)]
+            parent_identity,
+        })
     }
 
-    pub(crate) fn path(&self) -> &Path { &self.working }
+    pub(crate) fn path(&self) -> &Path {
+        &self.working
+    }
 
-    /// Publish without replacing an existing successful/user output. The working
-    /// file is on the same filesystem, and all writer handles must already close.
+    fn verify_parent(&self) -> io::Result<()> {
+        let current = fs::symlink_metadata(&self.parent)?;
+        let unchanged = current.is_dir() && self.parent.canonicalize()? == self.parent;
+        #[cfg(unix)]
+        let unchanged = unchanged && identity(&current) == self.parent_identity;
+        if unchanged {
+            Ok(())
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "output parent directory changed",
+            ))
+        }
+    }
+
+    /// Publish without replacing a successful/user output. The working file is
+    /// on the same filesystem, and all writer handles must already be closed.
     pub(crate) fn commit(&self) -> io::Result<()> {
-        // tempfile uses renameat2(RENAME_NOREPLACE) on Linux/Android,
-        // renameatx_np(RENAME_EXCL) on Apple, and MoveFileExW without replacement
-        // on Windows. These also work on FAT/exFAT, unlike hard_link alone.
-        // Older kernels fall back to an equally no-clobber hard link.
+        self.verify_parent()?;
+        if !fs::symlink_metadata(&self.working)?.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "staged output is not a regular file",
+            ));
+        }
+        // Same-filesystem no-clobber rename (or safe hard link on old systems).
         tempfile::TempPath::try_from_path(self.working.clone())?
             .persist_noclobber(&self.destination)
-            .map_err(|error| error.error)
+            .map_err(|error| {
+                let _ = error.path.keep();
+                error.error
+            })
     }
 
-    /// Explicit cleanup reports failures (notably Windows file locks). Drop is
-    /// still the fallback for unwinding and other early error returns.
-    pub(crate) fn cleanup(self) -> io::Result<()> { self.directory.close() }
+    pub(crate) fn cleanup(mut self) -> io::Result<()> {
+        let directory = self.directory.take().unwrap();
+        if let Err(error) = self.verify_parent() {
+            let _ = directory.keep(); // Avoid recursively touching a replacement path.
+            return Err(error);
+        }
+        directory.close()
+    }
+}
+
+impl Drop for OutputGuard {
+    fn drop(&mut self) {
+        if let Some(directory) = self.directory.take() {
+            if self.verify_parent().is_err() {
+                let _ = directory.keep();
+            }
+        }
+    }
 }
 
 /// Tell the renderer to unwind cooperatively. A direct kill of the renderer
@@ -82,7 +153,7 @@ pub(crate) async fn wait_for_renderer(
 
 #[cfg(test)]
 mod tests {
-    use super::OutputGuard;
+    use super::*;
 
     #[cfg(unix)]
     #[tokio::test]
@@ -99,10 +170,19 @@ mod tests {
             .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
         // A renderer can close progress stdout before its encoder finishes.
-        super::super::process_output::drain(child.stdout.take().unwrap()).await.unwrap();
+        super::super::process_output::drain(child.stdout.take().unwrap())
+            .await
+            .unwrap();
         assert!(!closed.exists());
         let mut stop_sent = false;
-        let status = super::wait_for_renderer(&mut child, &mut stdin, &AtomicBool::new(true), &mut stop_sent).await.unwrap();
+        let status = super::wait_for_renderer(
+            &mut child,
+            &mut stdin,
+            &AtomicBool::new(true),
+            &mut stop_sent,
+        )
+        .await
+        .unwrap();
         assert!(status.success());
         assert!(stop_sent);
         assert_eq!(std::fs::read(&closed).unwrap(), b"closed");
@@ -110,6 +190,39 @@ mod tests {
         guard.cleanup().unwrap();
         assert!(!working.parent().unwrap().exists());
         assert!(!target.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn publishing_uses_the_original_parent_and_refuses_a_replaced_directory() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let chosen = root.path().join("chosen");
+        let other = root.path().join("other");
+        let alias = root.path().join("alias");
+        fs::create_dir(&chosen).unwrap();
+        fs::create_dir(&other).unwrap();
+        symlink(&chosen, &alias).unwrap();
+        let guard = OutputGuard::new(&alias.join("video.mp4")).unwrap();
+        fs::write(guard.path(), b"video").unwrap();
+        fs::remove_file(&alias).unwrap();
+        symlink(&other, &alias).unwrap();
+        guard.commit().unwrap();
+        guard.cleanup().unwrap();
+        assert!(chosen.join("video.mp4").is_file());
+        assert!(!other.join("video.mp4").exists());
+        let guard = OutputGuard::new(&chosen.join("new.mp4")).unwrap();
+        fs::rename(&chosen, root.path().join("original")).unwrap();
+        symlink(&other, &chosen).unwrap();
+        assert_eq!(
+            guard.commit().unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            guard.cleanup().unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert!(!other.join("new.mp4").exists());
     }
 
     #[test]
@@ -136,12 +249,18 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let target = root.path().join("video.mp4");
         std::fs::write(&target, b"old success").unwrap();
-        assert_eq!(OutputGuard::new(&target).err().unwrap().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            OutputGuard::new(&target).err().unwrap().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
         let target = root.path().join("raced.mp4");
         let guard = OutputGuard::new(&target).unwrap();
         std::fs::write(guard.path(), b"new output").unwrap();
         std::fs::write(&target, b"other request success").unwrap();
-        assert_eq!(guard.commit().unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            guard.commit().unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
         guard.cleanup().unwrap();
         assert_eq!(std::fs::read(target).unwrap(), b"other request success");
     }

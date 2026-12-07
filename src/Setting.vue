@@ -31,6 +31,9 @@ en:
       host: "Bind address"
       port: "Port"
       invalidPort: "Port must be a whole number from 0 to 65535."
+      token: "Server access token"
+      invalidToken: "Use a strong access token of 16–256 printable ASCII characters, without spaces."
+      tokenHint: "A strong token is required for non-loopback addresses such as 0.0.0.0. Use a trusted LAN or HTTPS."
       start: "Start server"
       stop: "Stop server"
       running: "Running on {url}"
@@ -44,6 +47,9 @@ en:
       hint: "The phone renders locally by default. Connect to a render server to render there instead."
       address: "Server address"
       placeholder: "192.168.1.10:6787"
+      token: "Server access token (if required)"
+      tokenHint: "Use a trusted LAN or HTTPS. Re-enter the token after restarting the app."
+      invalidAddress: "Enter an HTTP or HTTPS server address without credentials, a query, or a fragment."
       connect: "Connect"
       disconnect: "Disconnect"
       connected: "Connected · v{version}"
@@ -123,6 +129,9 @@ zh-CN:
       host: "监听地址"
       port: "端口"
       invalidPort: "端口必须是 0 到 65535 之间的整数。"
+      token: "服务器访问令牌"
+      invalidToken: "请输入 16–256 个不含空格的可打印 ASCII 字符作为强令牌。"
+      tokenHint: "监听 0.0.0.0 等非回环地址时必须使用强令牌。请使用可信局域网或 HTTPS。"
       start: "启动服务器"
       stop: "停止服务器"
       running: "运行中：{url}"
@@ -136,6 +145,9 @@ zh-CN:
       hint: "默认用手机本地渲染；连接渲染服务器后改为在服务器上渲染"
       address: "服务器地址"
       placeholder: "192.168.1.10:6787"
+      token: "服务器访问令牌（如需要）"
+      tokenHint: "请使用可信局域网或 HTTPS。应用重启后需要重新输入令牌。"
+      invalidAddress: "请输入不含凭据、查询参数或片段的 HTTP 或 HTTPS 服务器地址。"
       connect: "连接"
       disconnect: "断开"
       connected: "已连接 · v{version}"
@@ -186,7 +198,7 @@ zh-CN:
 </i18n>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
+import { ref, computed, watch, onMounted } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { open } from '@tauri-apps/plugin-dialog';
 import { appConfigDir } from '@tauri-apps/api/path';
@@ -198,6 +210,10 @@ defineOptions({ name: 'SettingsPanel' });
 import { RULES as rules, toast, toastError } from './common';
 import { i18n } from './i18n';
 import { getSetting, saveSettings } from './settingsStore';
+import {
+  configuredRemoteBase, managedServerBase, normalizeServerBase, remoteAccessToken,
+  setManagedCredential, setRemoteCredential, type ManagedServerStatus,
+} from './renderServerConnection';
 import { mainColor, bgColor, subColor, setThemeColors } from './colorStore';
 import { isAndroid, isMobile } from './platform';
 import { DEFAULT_LOG_LIMIT_KB, MIN_LOG_LIMIT_KB, MAX_LOG_LIMIT_KB, type LoggingStatus, mobileLoggingStatus, loadMobileLoggingStatus, setMobileLogging, setLogLimit, exportMobileLog } from './logging';
@@ -389,24 +405,28 @@ async function useWallpaperColor(type: ThemeColor | 'all' = 'all') {
 // ===== Render server (desktop) =====
 // Started in-process by Tauri: the HTTP handler only queues jobs and spawns the
 // same `render` child the GUI task queue uses.
-const serverHost = ref(getSetting('serverHost') || '0.0.0.0');
+const serverHost = ref(getSetting('serverHost') || '127.0.0.1');
 const serverPort = ref(getSetting('serverPort') ?? 6787);
+const serverConnectHost = ref<string>();
+const serverToken = ref('');
 const serverRunning = ref(false);
 const serverBusy = ref(false);
 const serverError = ref('');
 
-const serverDisplayHost = computed(() =>
-  serverHost.value === '0.0.0.0' || serverHost.value === '::' ? '127.0.0.1' : serverHost.value,
-);
-const serverUrl = computed(() => `http://${serverDisplayHost.value}:${serverPort.value}/`);
+const serverUrl = computed(() => `${managedServerBase({
+  host: serverHost.value, connectHost: serverConnectHost.value, port: serverPort.value,
+})}/`);
 
 async function refreshServer() {
   try {
-    const status = (await invoke('render_server_status')) as { running: boolean; host: string; port: number };
+    const status = await invoke<ManagedServerStatus>('render_server_status');
     serverRunning.value = status.running;
+    serverConnectHost.value = status.connectHost;
     if (status.running) {
       serverHost.value = status.host;
       serverPort.value = status.port;
+    } else {
+      setManagedCredential();
     }
   } catch {
     /* command unavailable on older builds */
@@ -414,17 +434,25 @@ async function refreshServer() {
 }
 
 async function startServer() {
+  if (serverBusy.value) return;
   serverBusy.value = true;
   serverError.value = '';
   try {
     const port = Number(serverPort.value);
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(t('settings.server.invalidPort'));
-    await saveSettings({ serverHost: serverHost.value, serverPort: port });
-    const status = (await invoke('start_render_server', {
-      host: serverHost.value,
-      port,
-    })) as { running: boolean; port: number };
+    const host = serverHost.value.trim() || '127.0.0.1';
+    const accessToken = serverToken.value || undefined;
+    const loopback = /^(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|::1|\[::1\])$/i.test(host);
+    if ((!loopback || accessToken) && (!accessToken || accessToken.length < 16 || accessToken.length > 256 || /[^!-~]/.test(accessToken))) {
+      throw new Error(t('settings.server.invalidToken'));
+    }
+    await saveSettings({ serverHost: host, serverPort: port });
+    const status = await invoke<ManagedServerStatus>('start_render_server', { host, port, accessToken });
+    setManagedCredential(status, accessToken);
+    serverToken.value = '';
     serverRunning.value = status.running;
+    serverConnectHost.value = status.connectHost;
+    serverHost.value = status.host;
     serverPort.value = status.port;
     toast(t('settings.server.running', { url: serverUrl.value }), 'success');
   } catch (e) {
@@ -439,6 +467,8 @@ async function stopServer() {
   serverBusy.value = true;
   try {
     await invoke('stop_render_server');
+    setManagedCredential();
+    serverConnectHost.value = undefined;
     serverRunning.value = false;
   } catch (e) {
     toastError(e);
@@ -466,163 +496,51 @@ async function copyServerUrl() {
 
 // ===== Remote renderer (mobile) =====
 const remoteAddress = ref(getSetting('remoteRenderer') || '192.168.1.10:6787');
-const remoteConnected = ref(getSetting('remoteConnected') ?? false);
+const remoteToken = ref('');
+const remoteConnected = ref(!!configuredRemoteBase());
 const remoteBusy = ref(false);
 const remoteVersion = ref('');
 const remoteError = ref('');
+const remoteBase = computed(() => normalizeServerBase(remoteAddress.value));
+watch(remoteBase, () => { remoteToken.value = ''; }, { flush: 'sync' });
 
-const remoteBase = computed(() => {
-  let raw = remoteAddress.value.trim().replace(/\/+$/, '');
-  if (!raw) return '';
-  if (!/^https?:\/\//i.test(raw)) raw = `http://${raw}`;
-  return raw;
-});
-const remoteUrl = computed(() => `${remoteBase.value}/`);
-
-type RemoteJob = {
-  id: string;
-  name: string;
-  status: string;
-  progress: number;
-  fps: number;
-  eta: number;
-  error?: string;
-  download?: string;
-};
-const remoteJobs = ref<RemoteJob[]>([]);
-const remoteLive = ref(false);
-const remotePolling = ref(false);
-let socket: WebSocket | null = null;
-let pollTimer: number | null = null;
-let watching = false;
-
-const JOB_STATUS_KEYS: Record<string, string> = {
-  queued: 'statusQueued',
-  mixing: 'statusMixing',
-  running: 'statusRunning',
-  done: 'statusDone',
-  failed: 'statusFailed',
-  canceled: 'statusCanceled',
-};
-const jobStatusText = (status: string) =>
-  t(`settings.remote.${JOB_STATUS_KEYS[status] || 'statusQueued'}`);
-const isActiveJob = (job: RemoteJob) => ['queued', 'mixing', 'running'].includes(job.status);
-
-function stopWatching() {
-  watching = false;
-  socket?.close();
-  socket = null;
-  remoteLive.value = false;
-  remotePolling.value = false;
-  if (pollTimer !== null) {
-    clearInterval(pollTimer);
-    pollTimer = null;
-  }
-}
-
-function startPolling() {
-  if (pollTimer !== null) {
-    remotePolling.value = true;
+async function connectRemote() {
+  if (remoteBusy.value) return;
+  const base = remoteBase.value;
+  if (!base) {
+    remoteError.value = t('settings.remote.invalidAddress');
     return;
   }
-  remotePolling.value = true;
-  const tick = async () => {
-    try {
-      remoteJobs.value = (await invoke('remote_jobs', { base: remoteBase.value })) as RemoteJob[];
-    } catch {
-      /* server gone; keep the last snapshot */
-    }
-  };
-  void tick();
-  pollTimer = window.setInterval(tick, 1500);
-}
-
-function startWatching() {
-  stopWatching();
-  watching = true;
-  // `/render` is the WebSocket endpoint; `/` is the WebUI.
-  const wsUrl = `${remoteBase.value.replace(/^http/i, 'ws')}/render`;
-  try {
-    const ws = new WebSocket(wsUrl);
-    socket = ws;
-    ws.onopen = () => {
-      remoteLive.value = true;
-      remotePolling.value = false;
-      if (pollTimer !== null) {
-        clearInterval(pollTimer);
-        pollTimer = null;
-      }
-    };
-    ws.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data) as { type?: string; jobs?: RemoteJob[] };
-        if (data.type === 'jobs' && Array.isArray(data.jobs)) remoteJobs.value = data.jobs;
-      } catch {
-        /* ignore malformed frames */
-      }
-    };
-    ws.onerror = () => {
-      // Android WebView may refuse cleartext ws://; fall back to Rust polling.
-      if (watching && !remoteLive.value) startPolling();
-    };
-    ws.onclose = () => {
-      remoteLive.value = false;
-      if (watching) startPolling();
-    };
-  } catch {
-    startPolling();
-  }
-}
-
-async function openRemoteDownload(download?: string) {
-  if (!download) return;
-  try {
-    await openUrl(`${remoteBase.value}${download}`);
-  } catch (e) {
-    toastError(e);
-  }
-}
-
-async function connectRemote(): Promise<boolean> {
-  if (!remoteBase.value) return false;
   remoteBusy.value = true;
   remoteError.value = '';
   remoteVersion.value = '';
-  localStorage.setItem('remoteRenderer', remoteAddress.value.trim());
+  const accessToken = remoteToken.value || remoteAccessToken(base);
   try {
-    const status = (await invoke('remote_status', { base: remoteBase.value })) as { version?: string };
+    const status = await invoke<{ version?: string }>('remote_status', { base, accessToken });
+    // Auto-connect remains available for older, unauthenticated servers. An
+    // authenticated connection ends when the app's memory is cleared.
+    await saveSettings({ remoteRenderer: base, remoteConnected: !accessToken });
+    setRemoteCredential(base, accessToken);
+    remoteToken.value = '';
     remoteVersion.value = status.version || '?';
     remoteConnected.value = true;
-    localStorage.setItem('remoteConnected', '1');
-    startWatching();
-    return true;
   } catch (e) {
     remoteError.value = String((e as Error)?.message || e);
     remoteConnected.value = false;
-    localStorage.removeItem('remoteConnected');
-    stopWatching();
-    return false;
+    setRemoteCredential('');
+    await saveSettings({ remoteConnected: false });
   } finally {
     remoteBusy.value = false;
   }
 }
 
-function disconnectRemote() {
+async function disconnectRemote() {
   remoteConnected.value = false;
+  remoteToken.value = '';
   remoteVersion.value = '';
   remoteError.value = '';
-  localStorage.removeItem('remoteConnected');
-  stopWatching();
-}
-
-async function openRemoteWebUI() {
-  if (!remoteBase.value) return;
-  localStorage.setItem('remoteRenderer', remoteAddress.value.trim());
-  try {
-    await openUrl(remoteUrl.value);
-  } catch (e) {
-    toastError(e);
-  }
+  setRemoteCredential('');
+  await saveSettings({ remoteConnected: false });
 }
 
 const desktopLoggingStatus = ref<LoggingStatus>();
@@ -730,15 +648,14 @@ async function setAutoColor(value: boolean | null) {
 
 onMounted(() => {
   if (mobile) {
-    // Only reconnects automatically if the user was connected before.
-    if (remoteConnected.value && remoteAddress.value) void connectRemote();
+    // Reconnect only to an unauthenticated server saved by the user or to an
+    // authenticated server that still has its token in this app session.
+    if (remoteConnected.value) void connectRemote();
   } else {
     void refreshServer();
   }
   void refreshLoggingStatus();
 });
-
-onUnmounted(stopWatching);
 
 </script>
 
@@ -823,7 +740,7 @@ onUnmounted(stopWatching);
             hide-details="auto"
             density="compact"
             variant="outlined"
-            :disabled="serverRunning" />
+            :disabled="serverRunning || serverBusy" />
           <OptionTextField
             v-model.number="serverPort"
             :label="t('settings.server.port')"
@@ -831,8 +748,21 @@ onUnmounted(stopWatching);
             density="compact"
             variant="outlined"
             hide-details
-            :disabled="serverRunning" />
+            :disabled="serverRunning || serverBusy" />
         </div>
+        <OptionTextField
+          v-if="!serverRunning"
+          v-model="serverToken"
+          :label="t('settings.server.token')"
+          type="password"
+          autocomplete="off"
+          density="compact"
+          variant="outlined"
+          hide-details
+          class="mt-2"
+          :disabled="serverBusy"
+          @keyup.enter="startServer" />
+        <p v-if="!serverRunning" class="server-hint">{{ t('settings.server.tokenHint') }}</p>
         <div class="server-actions">
           <v-btn
             v-if="!serverRunning"
@@ -884,8 +814,21 @@ onUnmounted(stopWatching);
           variant="outlined"
           hide-details
           class="mt-2"
-          :disabled="remoteConnected"
+          :disabled="remoteConnected || remoteBusy"
           @keyup.enter="connectRemote" />
+        <OptionTextField
+          v-if="!remoteConnected"
+          v-model="remoteToken"
+          :label="t('settings.remote.token')"
+          type="password"
+          autocomplete="off"
+          density="compact"
+          variant="outlined"
+          hide-details
+          class="mt-2"
+          :disabled="remoteBusy"
+          @keyup.enter="connectRemote" />
+        <p v-if="!remoteConnected" class="server-hint">{{ t('settings.remote.tokenHint') }}</p>
         <div class="server-actions">
           <v-btn
             color="primary"

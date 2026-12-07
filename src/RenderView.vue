@@ -151,6 +151,7 @@ import moment from 'moment';
 import * as dialog from '@tauri-apps/plugin-dialog';
 import { isMobile } from './platform';
 import { getSetting } from './settingsStore';
+import { configuredRemoteBase, remoteAccessToken } from './renderServerConnection';
 import { renderStepIndex } from './appState';
 
 const mobile = isMobile();
@@ -281,24 +282,14 @@ async function buildParams() {
   };
 }
 
-// Set by the Settings page: when a render server is connected, renders are
-// submitted there instead of running on this device.
-function remoteServer(): string {
-  if (!getSetting('remoteConnected')) return '';
-  let value = (getSetting('remoteRenderer') || '').trim().replace(/\/+$/, '');
-  if (!value) return '';
-  if (!/^https?:\/\//i.test(value)) value = `http://${value}`;
-  return value;
-}
-
 async function postRender(): Promise<boolean | 'remote'> {
   try {
     let params = await buildParams();
     if (!params) return false;
 
-    const base = remoteServer();
+    const base = configuredRemoteBase();
     if (base) {
-      const result = await invoke<{ id?: string }>('remote_post_render', { base, params });
+      const result = await invoke<{ id?: string }>('remote_post_render', { base, params, accessToken: remoteAccessToken(base) });
       toast(t('remote-submitted', { id: result?.id ?? '' }), 'success');
       // The remote job shows up in the union task list; this device has no local
       // task to attach the progress screen to.

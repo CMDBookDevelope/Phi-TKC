@@ -34,6 +34,7 @@ mod prores_gpu;
 mod render_control;
 pub mod render;
 pub mod server;
+mod server_auth;
 mod task;
 #[cfg(any(target_os = "ios", feature = "apple-render-check"))]
 mod apple_media;
@@ -1076,173 +1077,162 @@ async fn sample_rhythm_color(path: PathBuf, x: u32, y: u32) -> Result<String, In
     .await
 }
 
-/// Probe a remote `phi-tkc server` from the app.
-///
-/// Done in Rust rather than the WebView so it is not subject to CORS, the
-/// `http:default` capability scope, or Android's cleartext-HTTP block.
-#[tauri::command]
-async fn remote_status(base: String) -> Result<serde_json::Value, InvokeError> {
-    wrap_async(async move {
-        let url = format!("{}/api/status", base.trim_end_matches('/'));
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(6))
-            .build()?;
-        let response = client.get(&url).send().await?;
-        if !response.status().is_success() {
-            anyhow::bail!("HTTP {}", response.status());
-        }
-        Ok(response.json::<serde_json::Value>().await?)
-    })
-    .await
-}
-
-#[tauri::command]
-async fn start_render_server(host: String, port: u16) -> Result<server::ServerStatus, InvokeError> {
-    wrap_async(server::start_managed(host, port)).await
-}
-
-#[tauri::command]
-fn stop_render_server() -> bool {
-    server::stop_managed()
-}
-
-#[tauri::command]
-fn render_server_status() -> server::ServerStatus {
-    server::managed_status()
-}
-
-/// `GET /api/jobs` on the remote renderer (polling fallback when the WebSocket
-/// cannot be established, e.g. a WebView that blocks cleartext `ws://`).
-#[tauri::command]
-async fn remote_jobs(base: String) -> Result<serde_json::Value, InvokeError> {
-    wrap_async(async move {
-        let url = format!("{}/api/jobs", base.trim_end_matches('/'));
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(6))
-            .build()?;
-        let response = client.get(&url).send().await?;
-        if !response.status().is_success() {
-            anyhow::bail!("HTTP {}", response.status());
-        }
-        Ok(response.json::<serde_json::Value>().await?)
-    })
-    .await
-}
-
-fn multipart_text(boundary: &str, name: &str, value: &str, body: &mut Vec<u8>) {
-    body.extend_from_slice(
-        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
-            .as_bytes(),
-    );
-}
-
-fn multipart_file(boundary: &str, name: &str, file_name: &str, data: &[u8], body: &mut Vec<u8>) {
-    let file_name = file_name.replace(['"', '\r', '\n'], "_");
-    body.extend_from_slice(
-        format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{file_name}\"\r\n\
-             Content-Type: application/octet-stream\r\n\r\n"
-        )
-        .as_bytes(),
-    );
-    body.extend_from_slice(data);
-    body.extend_from_slice(b"\r\n");
-}
-
-/// Submit a render to a `phi-tkc server` instance.
-///
-/// Done in Rust (not the WebView) for three reasons: the chart file lives on the
-/// native side, Android blocks cleartext HTTP from the WebView, and sending the
-/// whole `RenderConfig` as JSON keeps every phone-side option intact instead of
-/// re-encoding a subset as query fields.
-#[tauri::command]
-async fn remote_post_render(base: String, params: RenderParams) -> Result<serde_json::Value, InvokeError> {
-    wrap_async(remote_render_upload(base, params)).await
-}
-
-/// The actual multipart upload behind [`remote_post_render`], split out so it can
-/// be exercised without a running Tauri app.
-async fn remote_render_upload(base: String, params: RenderParams) -> Result<serde_json::Value> {
+/// Use Rust HTTP rather than the mobile WebView for native/cleartext access.
+fn renderer_url(base: &str, api_path: &str) -> Result<reqwest::Url> {
+    let mut url = reqwest::Url::parse(base.trim()).context("Invalid render server address")?;
+    if !matches!(url.scheme(), "http" | "https") || url.host().is_none()
+        || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
     {
-        let base = base.trim_end_matches('/').to_string();
-        let boundary = format!("----PhiTKC{:016x}", {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or_default()
-                .hash(&mut hasher);
-            hasher.finish()
-        });
-
-        let mut body = Vec::new();
-        // `path` stays local: the server reads the uploaded copy.
-        let posted = serde_json::json!({ "info": params.info, "config": params.config });
-        multipart_text(&boundary, "params", &serde_json::to_string(&posted)?, &mut body);
-
-        let path = localize_chart_path(&params.path)?;
-        let (chart_name, chart) = tokio::task::spawn_blocking(move || chart_archive::read_upload(&path)).await??;
-        multipart_file(&boundary, "file", &chart_name, &chart, &mut body);
-
-        for (field, path) in [
-            ("respack", params.config.res_pack_path.as_ref()),
-            ("avatar", params.config.player_avatar.as_ref()),
-        ] {
-            let Some(path) = path else { continue };
-            let path = Path::new(path);
-            let Ok(data) = tokio::fs::read(path).await else { continue };
-            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(field);
-            multipart_file(&boundary, field, name, &data, &mut body);
-        }
-        if params.config.background_mode == "video" {
-            let source = params.config.background_video.as_deref().context("Choose a background video")?;
-            let path = localize_chart_path(Path::new(source))?;
-            let data = tokio::fs::read(&path).await.context("Cannot read the background video")?;
-            let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("video");
-            multipart_file(&boundary, "backgroundVideo", name, &data, &mut body);
-        }
-        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(120))
-            .build()?;
-        let response = client
-            .post(format!("{base}/api/render"))
-            .header(
-                reqwest::header::CONTENT_TYPE,
-                format!("multipart/form-data; boundary={boundary}"),
-            )
-            .body(body)
-            .send()
-            .await?;
-        let status = response.status();
-        let text = response.text().await?;
-        if !status.is_success() {
-            anyhow::bail!("HTTP {status}: {text}");
-        }
-        Ok(serde_json::from_str::<serde_json::Value>(&text)?)
+        bail!("Render server address must be HTTP(S) without credentials, a query, or a fragment");
     }
+    let path = format!("{}{api_path}", url.path().trim_end_matches('/'));
+    url.set_path(&path);
+    Ok(url)
+}
+
+fn renderer_client(seconds: u64) -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder().no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(seconds)).build()?)
+}
+
+fn renderer_request(client: &reqwest::Client, method: reqwest::Method, url: reqwest::Url,
+    access_token: Option<String>, managed_server_id: Option<String>) -> reqwest::RequestBuilder {
+    let token = access_token.filter(|token| !token.is_empty()).or_else(|| {
+        managed_server_id.and_then(|id| server::managed_access_token(&id, &url))
+    });
+    let req = client.request(method, url).header(reqwest::header::ACCEPT, "application/json");
+    if let Some(token) = token { req.bearer_auth(token) } else { req }
+}
+
+async fn renderer_response(mut response: reqwest::Response) -> Result<Option<serde_json::Value>> {
+    let status = response.status();
+    if status == reqwest::StatusCode::NO_CONTENT { return Ok(None); }
+    const MAX_RESPONSE: usize = 2 * 1024 * 1024;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > MAX_RESPONSE - body.len() { bail!("Render server response is too large"); }
+        body.extend_from_slice(&chunk);
+    }
+    if !status.is_success() {
+        // A remote endpoint controls this body; do not relay it into logs or UI
+        // errors (it may include the request's Authorization header).
+        let reason = match status {
+            reqwest::StatusCode::UNAUTHORIZED => "Check the render server access token",
+            reqwest::StatusCode::TOO_MANY_REQUESTS => "The render server is busy; try again shortly",
+            reqwest::StatusCode::PAYLOAD_TOO_LARGE => "The upload exceeds the server's size limit",
+            reqwest::StatusCode::INSUFFICIENT_STORAGE => "The render server is out of working space",
+            reqwest::StatusCode::BAD_REQUEST => "The render server rejected the upload or render options",
+            _ => "The render server could not handle the request",
+        };
+        bail!("HTTP {status}: {reason}");
+    }
+    Ok(Some(serde_json::from_slice(&body)?))
+}
+
+async fn renderer_get(base: String, path: &str, access_token: Option<String>, managed_server_id: Option<String>) -> Result<serde_json::Value> {
+    let url = renderer_url(&base, path)?;
+    let response = renderer_request(&renderer_client(6)?, reqwest::Method::GET, url, access_token, managed_server_id).send().await?;
+    renderer_response(response).await?.context("Render server returned an empty response")
 }
 
 #[tauri::command]
-async fn remote_cancel(base: String, id: String) -> Result<(), InvokeError> {
-    wrap_async(remote_cancel_request(base, id)).await
+async fn remote_status(base: String, access_token: Option<String>, managed_server_id: Option<String>) -> Result<serde_json::Value, InvokeError> {
+    wrap_async(renderer_get(base, "/api/status", access_token, managed_server_id)).await
 }
 
-async fn remote_cancel_request(base: String, id: String) -> Result<()> {
-        let url = format!("{}/api/jobs/{id}/cancel", base.trim_end_matches('/'));
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(6))
-            .build()?;
-        let response = client.post(&url).send().await?;
-        let status = response.status();
-        if !status.is_success() {
-            let detail = response.text().await?;
-            anyhow::bail!("HTTP {status}: {detail}");
+#[tauri::command]
+async fn start_render_server(host: String, port: u16, access_token: Option<String>) -> Result<server::ServerStatus, InvokeError> {
+    wrap_async(server::start_managed(host, port, access_token)).await
+}
+
+#[tauri::command]
+fn stop_render_server() -> bool { server::stop_managed() }
+
+#[tauri::command]
+fn render_server_status() -> server::ServerStatus { server::managed_status() }
+
+#[tauri::command]
+async fn remote_jobs(base: String, access_token: Option<String>, managed_server_id: Option<String>) -> Result<serde_json::Value, InvokeError> {
+    wrap_async(renderer_get(base, "/api/jobs", access_token, managed_server_id)).await
+}
+
+#[tauri::command]
+async fn remote_post_render(base: String, params: RenderParams, access_token: Option<String>) -> Result<serde_json::Value, InvokeError> {
+    wrap_async(remote_render_upload(base, params, access_token)).await
+}
+
+/// Send a bounded multipart stream. Local directory charts are archived to an
+/// anonymous temporary file, and all uploaded files remain off the JS heap.
+async fn remote_render_upload(base: String, params: RenderParams, access_token: Option<String>) -> Result<serde_json::Value> {
+    use futures::StreamExt;
+    use std::{io::Cursor, pin::Pin};
+    use tokio::io::{AsyncRead, AsyncReadExt};
+    const MIB: u64 = 1024 * 1024;
+    const MAX_REQUEST: u64 = 256 * MIB;
+    let url = renderer_url(&base, "/api/render")?;
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|e| anyhow::anyhow!("OS randomness unavailable: {e}"))?;
+    let boundary = format!("----PhiTKC{:032x}", u128::from_be_bytes(nonce));
+    type Piece = Pin<Box<dyn AsyncRead + Send>>;
+    let mut pieces: Vec<Piece> = Vec::new();
+    let posted = serde_json::to_string(&serde_json::json!({ "info": params.info, "config": params.config }))?;
+    if posted.len() > 32 * 1024 { bail!("Render parameters exceed the 32 KiB upload limit"); }
+    let text = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"params\"\r\n\r\n{posted}\r\n");
+    let mut total = text.len() as u64;
+    pieces.push(Box::pin(Cursor::new(text.into_bytes())));
+
+    let path = localize_chart_path(&params.path)?;
+    let (name, chart) = tokio::task::spawn_blocking(move || chart_archive::open_upload(&path)).await??;
+    let mut files = vec![("file", name, tokio::fs::File::from_std(chart), chart_archive::MAX_CHART_BYTES)];
+    for (field, source, max) in [
+        ("respack", params.config.res_pack_path.as_deref(), 48 * MIB),
+        ("avatar", params.config.player_avatar.as_deref(), 8 * MIB),
+        ("backgroundVideo", if params.config.background_mode == "video" {
+            Some(params.config.background_video.as_deref().context("Choose a background video")?)
+        } else { None }, 192 * MIB),
+    ] {
+        let Some(source) = source else { continue };
+        let path = localize_chart_path(Path::new(source))?;
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(field).to_owned();
+        let file = tokio::fs::File::open(&path).await.with_context(|| format!("Cannot read {field}"))?;
+        files.push((field, name, file, max));
+    }
+    for (field, name, file, max) in files {
+        let metadata = file.metadata().await?;
+        let size = metadata.len();
+        if !metadata.is_file() || size > max { bail!("{field} must be a regular file up to {} MiB", max / MIB); }
+        let name = name.replace(['\\', '"', '\r', '\n'], "_");
+        if name.len() > 1024 { bail!("Upload file name is too long"); }
+        let prefix = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\nContent-Type: application/octet-stream\r\n\r\n");
+        total += prefix.len() as u64 + size + 2;
+        pieces.push(Box::pin(Cursor::new(prefix.into_bytes())));
+        pieces.push(Box::pin(file.take(size)));
+        pieces.push(Box::pin(Cursor::new(b"\r\n")));
+    }
+    let end = format!("--{boundary}--\r\n");
+    total += end.len() as u64;
+    if total > MAX_REQUEST { bail!("Combined upload exceeds 256 MiB"); }
+    pieces.push(Box::pin(Cursor::new(end.into_bytes())));
+    let stream = futures::stream::iter(pieces).flat_map(tokio_util::io::ReaderStream::new);
+    let response = renderer_request(&renderer_client(120)?, reqwest::Method::POST, url, access_token, None)
+        .header(reqwest::header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+        .header(reqwest::header::CONTENT_LENGTH, total)
+        .body(reqwest::Body::wrap_stream(stream)).send().await?;
+    renderer_response(response).await?.context("Render server returned an empty response")
+}
+
+#[tauri::command]
+async fn remote_cancel(base: String, id: String, access_token: Option<String>, managed_server_id: Option<String>) -> Result<(), InvokeError> {
+    wrap_async(async move {
+        if !(1..=96).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+            bail!("Invalid render job ID");
         }
-        // The server returns 204 No Content when cancellation is accepted.
+        let url = renderer_url(&base, &format!("/api/jobs/{id}/cancel"))?;
+        let response = renderer_request(&renderer_client(6)?, reqwest::Method::POST, url, access_token, managed_server_id).send().await?;
+        renderer_response(response).await?;
         Ok(())
+    }).await
 }
 
 #[cfg(test)]
@@ -1307,9 +1297,9 @@ mod tests {
         std::fs::write(root.join("music.ogg"), b"").unwrap();
         std::fs::write(root.join("images/artwork.png"), COVER).unwrap();
         std::fs::write(root.join("decoy.png"), b"not the illustration").unwrap();
-        let (_, bytes) = chart_archive::read_upload(&root).unwrap();
+        let (_, mut zipped) = chart_archive::open_upload(&root).unwrap();
         let archive = directory.path().join("chart.pez");
-        std::fs::write(&archive, bytes).unwrap();
+        std::io::copy(&mut zipped, &mut File::create(&archive).unwrap()).unwrap();
         let from_directory = extract_rhythm_colors(root).await.unwrap();
         let from_archive = extract_rhythm_colors(archive).await.unwrap();
         assert_eq!(from_directory, from_archive);
@@ -1345,7 +1335,7 @@ mod tests {
             info,
             config,
         };
-        let response = remote_render_upload("http://127.0.0.1:6787".to_owned(), params)
+        let response = remote_render_upload("http://127.0.0.1:6787".to_owned(), params, None)
             .await
             .expect("upload failed");
         let id = response.get("id").and_then(|id| id.as_str()).expect("no job id");
