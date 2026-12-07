@@ -175,6 +175,10 @@ en:
   preset-delete: Delete
   default-preset: Default
   back: Back
+  settings-categories: Setting categories
+  render-settings: Render settings
+  expand-categories: Show setting categories
+  collapse-categories: Hide setting categories
   head-categories:
     output: Output
     audio: Audio
@@ -377,6 +381,10 @@ zh-CN:
   preset-delete: 删除
   default-preset: 默认
   back: 返回
+  settings-categories: 设置类别
+  render-settings: 渲染设置
+  expand-categories: 展开设置类别
+  collapse-categories: 收起设置类别
   head-categories:
     output: 输出
     audio: 音频
@@ -405,7 +413,7 @@ zh-CN:
 </i18n>
 
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref, useId, watch } from 'vue';
 import gsap from 'gsap';
 import { useI18n } from 'vue-i18n';
 const { t } = useI18n();
@@ -422,7 +430,19 @@ import RhythmColorPicker from './RhythmColorPicker.vue';
 import PlatformColorPicker from './PlatformColorPicker.vue';
 import { isAndroid, isMobile } from '@/platform';
 import { OptionCombobox, OptionSelect, OptionSwitch, OptionTextField } from './optionControls';
-const props = defineProps<{ initialConfig?: RenderConfig; chartPath?: string; chartLabel?: string; chartCover?: string | null; presetTarget?: string }>();
+import ConfigCategoryWheel from './ConfigCategoryWheel.vue';
+import { useWorkbenchSettings } from './workbenchSettings';
+
+const props = withDefaults(defineProps<{
+  initialConfig?: RenderConfig;
+  chartPath?: string;
+  chartLabel?: string;
+  chartCover?: string | null;
+  presetTarget?: string;
+  workbench?: boolean;
+  workbenchActive?: boolean;
+}>(), { workbenchActive: true });
+const emit = defineEmits<{ 'wheel-expanded': [expanded: boolean] }>();
 const mobile = isMobile();
 const android = isAndroid();
 
@@ -865,6 +885,39 @@ watch(presetExpanded, (expanded) => {
 });
 onUnmounted(() => { if (presetChevron.value) gsap.killTweensOf(presetChevron.value); });
 const settingsScroll = ref<HTMLElement>();
+const workbenchSettingsId = `render-settings-${useId()}`;
+const wheelCategories = computed(() => categories.map(({ labelKey, ...category }) => ({ ...category, label: t(labelKey) })));
+const workbenchScroll = useWorkbenchSettings(settingsScroll, activeCategory, categories.map(({ key }) => key));
+const wheelExpanded = ref(false);
+const workbenchVisible = ref(false);
+const workbenchRequested = computed(() => props.workbench && props.workbenchActive !== false);
+let entranceFrame: number | undefined;
+
+function setWheelExpanded(expanded: boolean) {
+  if (wheelExpanded.value === expanded) return;
+  wheelExpanded.value = expanded;
+  emit('wheel-expanded', expanded);
+}
+function activateWorkbench(initial = false) {
+  if (entranceFrame !== undefined) cancelAnimationFrame(entranceFrame);
+  if (!workbenchRequested.value) {
+    workbenchVisible.value = false;
+    workbenchScroll.cancelScroll();
+    setWheelExpanded(false);
+  } else if (initial) {
+    // A workbench mounted in Options first needs to paint the start pose.
+    entranceFrame = requestAnimationFrame(() => {
+      entranceFrame = requestAnimationFrame(() => { workbenchVisible.value = true; });
+    });
+  } else {
+    workbenchVisible.value = true;
+  }
+}
+onMounted(() => { if (workbenchRequested.value) activateWorkbench(true); });
+watch(workbenchRequested, () => activateWorkbench());
+onUnmounted(() => {
+  if (entranceFrame !== undefined) cancelAnimationFrame(entranceFrame);
+});
 const categoryDirection = ref<'forward' | 'backward'>('forward');
 let categoryTween: gsap.core.Tween | undefined;
 
@@ -1172,20 +1225,39 @@ async function replacePreset() {
 <template>
   <v-form ref="form" class="config-root" :class="{ 'option-layout': !android }" @submit.prevent>
     <!-- Category chips -->
-    <div class="cat-bar clear-glass">
+    <div v-if="!workbench" class="cat-bar clear-glass">
       <button v-for="cat in categories" :key="cat.key" type="button" class="cat-chip" :class="{ 'is-active': activeCategory === cat.key }" @click="selectCategory(cat.key)" @focus="revealCategory">
         <v-icon :icon="cat.icon" size="18" />
         <span>{{ t(cat.labelKey) }}</span>
       </button>
     </div>
 
-    <!-- Two-column body: settings + preview -->
-    <div class="config-body">
-      <!-- LEFT: Settings scroll -->
-      <div class="settings-col">
-        <div ref="settingsScroll" class="settings-scroll">
+    <div class="config-body" :class="{
+      'config-workbench-body': workbench,
+      'is-stage-two': workbenchVisible,
+      'is-wheel-expanded': wheelExpanded,
+    }">
+      <div v-if="workbench" class="workbench-wheel-entry" :inert="!workbenchRequested">
+        <ConfigCategoryWheel :enabled="workbenchRequested" :categories="wheelCategories" :current="activeCategory"
+          :controls="workbenchSettingsId" :label="t('settings-categories')" :expand-label="t('expand-categories')"
+          :collapse-label="t('collapse-categories')" @select="workbenchScroll.goToCategory" @expanded="setWheelExpanded" />
+      </div>
+      <div class="settings-col" :inert="workbench && !workbenchRequested">
+        <div ref="settingsScroll" class="settings-scroll" :id="workbench ? workbenchSettingsId : undefined"
+          :tabindex="workbench ? 0 : undefined" :role="workbench ? 'region' : undefined"
+          :aria-label="workbench ? t('render-settings') : undefined"
+          @scroll.passive="workbench && workbenchScroll.onScroll()"
+          @wheel="workbench && workbenchScroll.onWheel($event)"
+          @pointerdown.passive="workbench && workbenchScroll.cancelScroll()"
+          @touchstart.passive="workbench && workbenchScroll.onTouchStart($event)"
+          @touchmove.passive="workbench && workbenchScroll.onTouchMove($event)"
+          @touchend.passive="workbench && workbenchScroll.onTouchEnd($event)"
+          @touchcancel.passive="workbench && workbenchScroll.onTouchEnd($event)"
+          @keydown="workbench && workbenchScroll.onKeydown($event)">
           <!-- OUTPUT -->
-            <div v-show="activeCategory === 'output'" class="settings-stack" :inert="activeCategory !== 'output'">
+          <div v-show="workbench || activeCategory === 'output'" class="settings-stack"
+            :inert="!workbench && activeCategory !== 'output'" :data-workbench-category="workbench ? 'output' : undefined">
+            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.output') }}</h2>
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
               <div class="card-label">{{ t('section.output') }}</div>
               <div class="field-row">
@@ -1277,7 +1349,9 @@ async function replacePreset() {
             </div>
           </div>
           <!-- RECORDING -->
-            <div v-show="activeCategory === 'recording'" class="settings-stack" :inert="activeCategory !== 'recording'">
+          <div v-show="workbench || activeCategory === 'recording'" class="settings-stack"
+            :inert="!workbench && activeCategory !== 'recording'" :data-workbench-category="workbench ? 'recording' : undefined">
+            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.audio') }}</h2>
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
               <div class="card-label">{{ t('section.volume') }}</div>
               <div class="slider-row">
@@ -1327,7 +1401,9 @@ async function replacePreset() {
             </div>
           </div>
           <!-- GAME -->
-            <div v-show="activeCategory === 'game'" class="settings-stack" :inert="activeCategory !== 'game'">
+          <div v-show="workbench || activeCategory === 'game'" class="settings-stack"
+            :inert="!workbench && activeCategory !== 'game'" :data-workbench-category="workbench ? 'game' : undefined">
+            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.game') }}</h2>
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
               <div class="card-label">{{ t('section.speed') }}</div>
               <div class="slider-block">
@@ -1360,7 +1436,9 @@ async function replacePreset() {
             </div>
           </div>
           <!-- GRAPHICS -->
-            <div v-show="activeCategory === 'graphics'" class="settings-stack" :inert="activeCategory !== 'graphics'">
+          <div v-show="workbench || activeCategory === 'graphics'" class="settings-stack"
+            :inert="!workbench && activeCategory !== 'graphics'" :data-workbench-category="workbench ? 'graphics' : undefined">
+            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.effect') }}</h2>
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
               <div class="card-label">{{ t('section.respack') }}</div>
               <div class="respack-row">
@@ -1421,10 +1499,12 @@ async function replacePreset() {
                   density="compact" variant="outlined" hide-details />
               </template>
               <div class="ui-grid">
-                <div v-for="(item, index) in renderList" :key="index" class="ui-chip" :class="{ 'is-on': render.includes(item) }" @click="toggleRender(item)">
+                <component :is="workbench ? 'button' : 'div'" v-for="(item, index) in renderList" :key="index"
+                  class="ui-chip" :class="{ 'is-on': render.includes(item) }" :type="workbench ? 'button' : undefined"
+                  :aria-pressed="workbench ? render.includes(item) : undefined" @click="toggleRender(item)">
                   <v-icon :icon="render.includes(item) ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline'" size="16" />
                   <span>{{ item }}</span>
-                </div>
+                </component>
               </div>
               <div class="switch-grid">
                 <TipSwitch v-model="blockAreaUi" :label="t('block-area-ui')" :tooltip="t('block-area-ui-tips')" density="compact" color="primary" />
@@ -1432,7 +1512,9 @@ async function replacePreset() {
             </div>
           </div>
           <!-- PLAYER -->
-            <div v-show="activeCategory === 'player'" class="settings-stack" :inert="activeCategory !== 'player'">
+          <div v-show="workbench || activeCategory === 'player'" class="settings-stack"
+            :inert="!workbench && activeCategory !== 'player'" :data-workbench-category="workbench ? 'player' : undefined">
+            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.player') }}</h2>
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
               <div class="card-label">{{ t('section.player') }}</div>
               <div class="avatar-row">
@@ -1456,7 +1538,9 @@ async function replacePreset() {
             </div>
           </div>
           <!-- RHYTHM / HAND SPLIT -->
-            <div v-show="activeCategory === 'analysis'" class="settings-stack" :inert="activeCategory !== 'analysis'">
+          <div v-show="workbench || activeCategory === 'analysis'" class="settings-stack"
+            :inert="!workbench && activeCategory !== 'analysis'" :data-workbench-category="workbench ? 'analysis' : undefined">
+            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.analysis') }}</h2>
             <div class="md3-card glass fluent-glass rhythm-card" :class="{ 'option-grid': !android }" v-glass>
               <TipSwitch v-model="rhythmAnalysis" :label="t('rhythm-analysis')" density="compact" color="primary" hide-details />
               <div v-if="rhythmAnalysis" class="rhythm-options">
@@ -1509,7 +1593,9 @@ async function replacePreset() {
             </div>
           </div>
           <!-- HDR -->
-            <div v-show="activeCategory === 'hdr'" class="settings-stack" :inert="activeCategory !== 'hdr'">
+          <div v-show="workbench || activeCategory === 'hdr'" class="settings-stack"
+            :inert="!workbench && activeCategory !== 'hdr'" :data-workbench-category="workbench ? 'hdr' : undefined">
+            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.hdr') }}</h2>
             <div class="md3-card glass fluent-glass hdr-card" :class="{ 'option-grid': !android }" v-glass :aria-disabled="!hdrEnabled">
               <div class="card-label">{{ t('hdr') }}</div>
               <p v-if="android && !hdrEnabled" class="field-hint">{{ t('hdr-disabled') }}</p>
@@ -1564,7 +1650,9 @@ async function replacePreset() {
             </div>
           </div>
           <!-- DEBUG -->
-            <div v-show="activeCategory === 'debug'" class="settings-stack" :inert="activeCategory !== 'debug'">
+          <div v-show="workbench || activeCategory === 'debug'" class="settings-stack"
+            :inert="!workbench && activeCategory !== 'debug'" :data-workbench-category="workbench ? 'debug' : undefined">
+            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.debug') }}</h2>
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
               <div class="card-label">{{ t('section.debug') }}</div>
               <div class="switch-grid">
@@ -2009,3 +2097,5 @@ async function replacePreset() {
   }
 }
 </style>
+
+<style scoped src="./configWorkbench.css" />

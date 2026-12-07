@@ -1,6 +1,6 @@
 [package]
 name = "Phi-TKC"
-version = "1.4.5"
+version = "1.4.6"
 description = "Phi-TKC"
 authors = ["Mivik", "Link", "CNMDBook"]
 license = "GPL-v3"

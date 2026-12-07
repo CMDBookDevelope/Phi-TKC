@@ -149,12 +149,23 @@ import ConfigView from './components/ConfigView.vue';
 import RenderProgressBar from './components/RenderProgressBar.vue';
 import moment from 'moment';
 import * as dialog from '@tauri-apps/plugin-dialog';
-import { isMobile } from './platform';
+import { isIpad, isMobile } from './platform';
 import { getSetting } from './settingsStore';
 import { configuredRemoteBase, remoteAccessToken } from './renderServerConnection';
 import { renderStepIndex } from './appState';
 
 const mobile = isMobile();
+const ipad = isIpad();
+// Keep the normal tablet layout in portrait. Only narrow split views and
+// narrow desktop windows fall back to the original step layout.
+const compactLayout = window.matchMedia(ipad ? '(max-width: 599px)' : '(max-width: 663px)');
+const compactWorkbench = ref(compactLayout.matches);
+function updateCompactWorkbench(event: MediaQueryListEvent) {
+  compactWorkbench.value = event.matches;
+}
+onMounted(() => compactLayout.addEventListener('change', updateCompactWorkbench));
+onUnmounted(() => compactLayout.removeEventListener('change', updateCompactWorkbench));
+const workbenchEnabled = computed(() => (!mobile || ipad) && !compactWorkbench.value);
 
 const { t } = useI18n();
 
@@ -176,6 +187,11 @@ const stepIndex = ref(1),
   step = computed(() => steps[stepIndex.value - 1]);
 watch(stepIndex, (index) => { renderStepIndex.value = index > 1 ? index - 2 : null; }, { immediate: true });
 onUnmounted(() => { renderStepIndex.value = null; });
+
+const workbenchActive = computed(() => workbenchEnabled.value && step.value === 'options');
+const chartConfigActive = computed(() => step.value === 'config' || workbenchActive.value);
+const wheelExpanded = ref(false);
+watch(workbenchActive, (active) => { if (!active) wheelExpanded.value = false; });
 
 const chartInfo = ref<ChartInfo>();
 const pstBackgroundDim = ref(0);
@@ -270,9 +286,23 @@ function backToChoose() {
 }
 
 const form = ref<VForm>();
+const chartConfigTitle = ref<HTMLElement>();
+
+async function validateChart() {
+  if (!form.value) return true;
+  const { valid, errors } = await form.value.validate();
+  if (!valid) {
+    toast(t('has-error'), 'error');
+    if (workbenchEnabled.value && errors.length) {
+      document.getElementById(String(errors[0].id))?.focus();
+    }
+  }
+  return valid;
+}
 
 const configView = ref<typeof ConfigView>();
 async function buildParams() {
+  if (workbenchActive.value && !(await validateChart())) return null;
   let config = await configView.value!.buildConfig();
   if (!config) return null;
   return {
@@ -514,13 +544,12 @@ onUnmounted(() => {
 
 async function moveNext() {
   if (step.value === 'config') {
-    // The chart fields below are Vuetify inputs inside this <v-form>, so `validate()`
-    // now sees their rules (name / level / charter are required).
-    const valid = form.value ? (await form.value.validate()).valid : true;
-    if (valid) {
+    if (await validateChart()) {
       stepIndex.value++;
-    } else {
-      toast(t('has-error'), 'error');
+      if (workbenchActive.value) {
+        await nextTick();
+        chartConfigTitle.value?.focus({ preventScroll: true });
+      }
     }
     return;
   }
@@ -591,11 +620,11 @@ function resetAndGoChoose() {
 </script>
 
 <template>
-  <div class="render-container" :class="{ 'is-mobile': mobile, 'has-render-actions': step === 'config' || step === 'options' }">
+  <div class="render-container" :class="{ 'is-mobile': mobile, 'has-workbench': workbenchEnabled }">
     <!-- MD3 Top Action Bar -->
     <header class="clear-glass glass md3-top-bar" v-glass v-if="step !== 'choose' && step !== 'render'">
       <div class="bar-left">
-        <button class="bar-btn bar-btn-text" v-if="step === 'config' || step === 'options'" @click="goBack">
+        <button type="button" class="bar-btn bar-btn-text" v-if="step === 'config' || step === 'options'" :aria-label="t('prev-step')" @click="goBack">
           <v-icon icon="mdi-arrow-left" size="20" />
           <span>{{ t('prev-step') }}</span>
         </button>
@@ -618,13 +647,21 @@ function resetAndGoChoose() {
       </div>
     </header>
 
-    <footer v-show="step === 'config' || step === 'options'" class="render-action-bar">
+    <footer v-show="step === 'config' || step === 'options'" class="render-action-bar"
+      :class="{ 'workbench-actions': workbenchEnabled, 'is-docked': workbenchActive }"
+      :inert="workbenchEnabled && !workbenchActive ? true : undefined">
       <div id="render-preset-controls" class="render-preset-controls"></div>
-      <button class="bar-btn blur-glass render-forward-action" @click="moveNext">
-        <span>{{ step === 'options' ? t('render') : t('next-step') }}</span>
+      <button type="button" class="bar-btn blur-glass render-forward-action" @click="moveNext">
+        <span>{{ workbenchEnabled || step === 'options' ? t('render') : t('next-step') }}</span>
         <v-icon icon="mdi-chevron-right" size="20" />
       </button>
     </footer>
+    <div v-if="workbenchEnabled && step === 'config'" class="workbench-next">
+      <button type="button" class="bar-btn blur-glass render-forward-action" @click="moveNext">
+        <span>{{ t('next-step') }}</span>
+        <v-icon icon="mdi-chevron-right" size="20" />
+      </button>
+    </div>
 
     <!-- Content area -->
     <main class="render-content">
@@ -651,12 +688,29 @@ function resetAndGoChoose() {
         </div>
       </div>
 
-      <!-- Step 2: Config -->
-      <div class="step-panel" :class="{ 'is-active': step === 'config', 'is-before': stepIndex > 2 }" :inert="step === 'config' ? undefined : true">
+      <!-- The same form stays mounted as it moves from the centered step to the rail. -->
+      <section class="step-panel chart-config-panel" :class="{
+        'is-active': chartConfigActive,
+        'is-before': stepIndex > 2 && !workbenchActive,
+        'is-rail': workbenchActive,
+        'wheel-expanded': workbenchActive && wheelExpanded,
+      }" :inert="chartConfigActive ? undefined : true">
         <div class="config-card-wrapper">
           <div class="glass fluent-glass config-card" v-glass v-if="chartInfo">
             <v-form ref="form" class="config-form" @submit.prevent>
-              <h2 class="config-title">{{ t('steps.config') }}</h2>
+              <h2 ref="chartConfigTitle" class="config-title" tabindex="-1">{{ t('steps.config') }}</h2>
+              <div v-if="workbenchEnabled" class="chart-illustration">
+                <div class="chart-cover-reveal" aria-hidden="true">
+                  <div class="chart-cover-clip">
+                    <div class="chart-cover">
+                      <img v-if="renderCover" :src="convertFileSrc(renderCover)" alt="" />
+                      <v-icon v-else icon="mdi-music-note-outline" size="28" />
+                    </div>
+                  </div>
+                </div>
+                <input v-model="chartInfo.illustrator" type="text" class="illustrator-credit"
+                  :aria-label="t('illustrator')" :placeholder="t('illustrator')" />
+              </div>
               <div class="config-grid">
                 <div class="config-section">
                   <div class="field-group">
@@ -689,15 +743,16 @@ function resetAndGoChoose() {
                   <div class="field-group">
                     <v-text-field v-model="chartInfo.composer" :label="t('composer')" variant="outlined" density="compact" hide-details />
                   </div>
-                  <div class="field-group">
+                  <div v-if="!workbenchEnabled" class="field-group">
                     <v-text-field v-model="chartInfo.illustrator" :label="t('illustrator')" variant="outlined" density="compact" hide-details />
                   </div>
                 </div>
                 <div class="config-section">
                   <div class="field-group">
-                    <label class="field-label">{{ t('dim') }} — {{ Math.round(pstBackgroundDim) }}%</label>
+                    <span class="field-label" id="render-dim-label">{{ t('dim') }} — {{ Math.round(pstBackgroundDim) }}%</span>
                     <v-slider
                       class="slider"
+                      aria-labelledby="render-dim-label"
                       color="primary"
                       :min="0"
                       :max="100"
@@ -708,8 +763,8 @@ function resetAndGoChoose() {
                     />
                   </div>
                   <div class="field-group field-toggle">
-                    <label class="field-label">{{ t('hold_cover') }}</label>
-                    <v-switch class="switch" color="primary" hide-details v-model="chartInfo.HoldPartialCover" />
+                    <label class="field-label" for="render-hold-cover">{{ t('hold_cover') }}</label>
+                    <v-switch id="render-hold-cover" class="switch" color="primary" hide-details v-model="chartInfo.HoldPartialCover" />
                   </div>
                   <div class="field-group">
                     <v-text-field
@@ -725,12 +780,19 @@ function resetAndGoChoose() {
             </v-form>
           </div>
         </div>
-      </div>
+      </section>
 
       <!-- Step 3: Options -->
-      <div class="clear-glass glass step-panel options-panel" v-glass :class="{ 'is-active': step === 'options', 'is-before': stepIndex > 3 }" :inert="step === 'options' ? undefined : true">
+      <div class="step-panel options-panel" :class="{
+        'is-active': step === 'options',
+        'is-before': stepIndex > 3,
+        'workbench-options': workbenchEnabled,
+        'clear-glass glass': !workbenchEnabled,
+      }" v-glass :inert="step === 'options' ? undefined : true">
         <div class="options-wrapper">
-          <ConfigView preset-target="#render-preset-controls" ref="configView" :chart-path="chartPath" :chart-label="chartInfo?.name" :chart-cover="renderCover" />
+          <ConfigView preset-target="#render-preset-controls" ref="configView" :chart-path="chartPath"
+            :chart-label="chartInfo?.name" :chart-cover="renderCover" :workbench="workbenchEnabled"
+            :workbench-active="workbenchActive" @wheel-expanded="wheelExpanded = $event" />
         </div>
       </div>
 
@@ -1248,8 +1310,148 @@ function resetAndGoChoose() {
 .render-container.is-mobile .step-panel { padding: 12px; }
 .render-container.is-mobile .render-action-bar { padding: 10px 12px 12px; }
 
+/* ===== Render workbench (desktop and iPad) ===== */
+.has-workbench {
+  --workbench-gutter: clamp(12px, 2vw, 24px);
+  --chart-rail-width: clamp(240px, 36%, 340px);
+  --workbench-action-height: 116px;
+  --workbench-duration: 300ms;
+  --workbench-ease: cubic-bezier(0.65, 0, 0.35, 1);
+  --workbench-ease-in: cubic-bezier(0.55, 0.055, 0.675, 0.19);
+  position: relative;
+}
+
+.render-container.has-workbench .chart-config-panel {
+  /* Interpolate both insets to slide the same form horizontally without
+     scaling or replacing its fields. */
+  inset: var(--workbench-gutter) calc((100% - var(--chart-rail-width)) / 2)
+    calc(52px + 2 * var(--workbench-gutter));
+  padding: 3px;
+  transition:
+    left var(--workbench-duration) var(--workbench-ease),
+    right var(--workbench-duration) var(--workbench-ease),
+    bottom var(--workbench-duration) var(--workbench-ease),
+    opacity var(--workbench-duration) var(--workbench-ease),
+    transform var(--workbench-duration) var(--workbench-ease);
+}
+
+.render-container.has-workbench .chart-config-panel.is-rail {
+  left: calc(100% - var(--chart-rail-width) - var(--workbench-gutter));
+  right: var(--workbench-gutter);
+  bottom: calc(var(--workbench-action-height) + 2 * var(--workbench-gutter));
+}
+
+.has-workbench .config-card-wrapper { padding: 0; }
+.has-workbench .config-card { padding: 14px; border-radius: 20px; }
+.has-workbench .config-title { font-size: 17px; }
+.has-workbench .config-form,
+.has-workbench .config-grid,
+.has-workbench .config-section { gap: 10px; }
+.has-workbench .config-grid { grid-template-columns: minmax(0, 1fr); }
+
+.has-workbench .config-card-wrapper {
+  transform-origin: right center;
+  transition:
+    transform var(--workbench-duration) var(--workbench-ease),
+    filter var(--workbench-duration) var(--workbench-ease);
+}
+
+.chart-config-panel.wheel-expanded .config-card-wrapper {
+  transform: translateX(3px) scale(0.975);
+  filter: brightness(0.87) blur(0.6px);
+}
+.chart-config-panel.wheel-expanded:has(:focus-visible:not(.config-title)) .config-card-wrapper {
+  transform: none;
+  filter: none;
+}
+
+.chart-cover-reveal {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--workbench-duration) var(--workbench-ease),
+    opacity var(--workbench-duration) var(--workbench-ease);
+}
+.is-rail .chart-cover-reveal { grid-template-rows: 1fr; opacity: 1; }
+.chart-cover-clip { min-height: 0; overflow: hidden; }
+.chart-cover {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border-radius: 10px;
+  background: rgba(var(--main-color-rgb), 0.08);
+}
+.chart-cover img { width: 100%; height: 100%; min-height: 0; object-fit: cover; }
+.illustrator-credit {
+  display: block;
+  width: min(100%, 18ch);
+  min-height: 44px;
+  margin-inline: auto;
+  border-bottom: 1px solid currentColor;
+  color: var(--main-color);
+  font: inherit;
+  font-size: 16px;
+  text-align: center;
+}
+.illustrator-credit:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.render-container.has-workbench .workbench-options {
+  /* ConfigView controls its own delayed entrance. Keep its frame stable. */
+  inset: var(--workbench-gutter) calc(var(--chart-rail-width) + var(--workbench-gutter))
+    var(--workbench-gutter) 0;
+  padding: 0;
+  transition: none;
+  transform: none;
+}
+
+.render-container.has-workbench .workbench-actions,
+.workbench-next {
+  position: absolute;
+  right: var(--workbench-gutter);
+  bottom: var(--workbench-gutter);
+  z-index: 12;
+}
+.render-container.has-workbench .workbench-actions {
+  flex-direction: column;
+  gap: 12px;
+  padding: 0;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(calc(100% + var(--workbench-gutter)));
+  transition:
+    transform var(--workbench-duration) var(--workbench-ease-in),
+    opacity var(--workbench-duration) var(--workbench-ease-in);
+}
+.render-container.has-workbench .workbench-actions.is-docked {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(0);
+}
+/* Anchor the existing preset drawer inside the viewport on the right side. */
+.workbench-actions :deep(.preset-drawer) {
+  left: auto;
+  right: calc(100% + 12px);
+}
+@media (max-width: 900px) {
+  .workbench-actions :deep(.preset-drawer) {
+    right: 0;
+    width: min(460px, calc(100vw - 100px));
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .step-panel { transition: none; }
+  .step-panel,
+  .render-container.has-workbench .chart-config-panel,
+  .has-workbench .config-card-wrapper,
+  .chart-cover-reveal,
+  .render-container.has-workbench .workbench-actions { transition: none; }
+  .chart-config-panel.wheel-expanded .config-card-wrapper { transform: none; }
 }
 
 /* ===== Responsive ===== */

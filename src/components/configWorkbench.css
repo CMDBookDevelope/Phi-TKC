@@ -1,0 +1,90 @@
+.config-workbench-body {
+  --workbench-ease: cubic-bezier(.65, 0, .35, 1);
+  --workbench-entrance: cubic-bezier(.55, .055, .675, .19);
+  --wheel-width: 44px;
+  display: grid;
+  grid-template-columns: var(--wheel-width) minmax(0, 1fr);
+  gap: 10px;
+  padding-inline: 0 10px;
+  transition: grid-template-columns 340ms var(--workbench-ease);
+}
+.config-workbench-body.is-wheel-expanded {
+  --wheel-width: clamp(145px, 37%, 182px);
+}
+.workbench-wheel-entry {
+  display: grid;
+  min-inline-size: 0;
+  min-block-size: 0;
+  position: relative;
+  z-index: 1;
+  --entry-start: translateX(-100%);
+}
+.config-workbench-body .settings-col {
+  --entry-start: translateY(-14vh);
+}
+.config-workbench-body :is(.workbench-wheel-entry, .settings-col) {
+  visibility: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transform: var(--entry-start);
+  transition:
+    opacity 500ms var(--workbench-entrance),
+    transform 500ms var(--workbench-entrance),
+    visibility 0s linear 500ms;
+}
+.config-workbench-body.is-stage-two :is(.workbench-wheel-entry, .settings-col) {
+  visibility: visible;
+  pointer-events: auto;
+  opacity: 1;
+  transform: none;
+  transition-delay: 300ms;
+}
+.config-workbench-body .settings-scroll {
+  padding: 0 2px 10px;
+  scrollbar-width: none;
+  transform-origin: right center;
+  transition: transform 340ms var(--workbench-ease), filter 340ms var(--workbench-ease);
+}
+.config-workbench-body .settings-scroll:focus-visible {
+  outline: 2px solid var(--main-color);
+  outline-offset: -2px;
+  border-radius: 14px;
+}
+.config-workbench-body.is-wheel-expanded .settings-scroll {
+  transform: translateX(3px) scale(.978);
+  filter: brightness(.88) blur(.45px);
+}
+.config-workbench-body .settings-stack + .settings-stack { margin-block-start: 18px; }
+.workbench-category-title {
+  margin: 0;
+  padding-inline: 3px;
+  color: var(--main-color);
+  font-size: 1rem;
+  font-weight: 650;
+  line-height: 1.3;
+}
+.config-workbench-body .md3-card.option-grid {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  padding: 14px;
+  transition-property: background, border-color, box-shadow, backdrop-filter, -webkit-backdrop-filter !important;
+  transition-duration: 200ms !important;
+  transition-timing-function: var(--workbench-ease) !important;
+}
+.config-workbench-body .option-grid :is(.slider-row, .slider-block, .rhythm-speed-control, .color-picker-row) {
+  max-inline-size: none;
+}
+.config-workbench-body :is(.ui-grid, .rhythm-note-grid) { grid-template-columns: minmax(0, 1fr); }
+.config-workbench-body .ui-chip { justify-content: flex-start; font-family: inherit; white-space: normal; }
+.config-workbench-body .ui-chip:focus-visible { outline: 2px solid var(--main-color); outline-offset: -2px; }
+.config-workbench-body .respack-row { flex-wrap: wrap; }
+.config-workbench-body .respack-row > .option-field { flex: 1 1 100%; }
+.config-workbench-body .hdr-tabs { max-inline-size: 100%; }
+@media (prefers-reduced-motion: reduce) {
+  .config-workbench-body,
+  .config-workbench-body :is(.workbench-wheel-entry, .settings-col, .settings-scroll, .md3-card.option-grid, .ui-chip) {
+    transition: none !important;
+    transform: none;
+  }
+  .config-workbench-body.is-wheel-expanded .settings-scroll { transform: none; filter: brightness(.9); }
+}

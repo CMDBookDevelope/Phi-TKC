@@ -37,6 +37,19 @@ export function isApple(): boolean {
   return /macintosh|mac os x|iphone|ipad|ipod/i.test(navigator.userAgent) && !/android/i.test(navigator.userAgent);
 }
 
+export function isIpad(): boolean {
+  const p = currentPlatform();
+  if (p !== 'ios' && p !== 'unknown') return false;
+
+  // iPadOS can identify as a Mac in desktop browsing mode. Touch alone is
+  // insufficient, since iPhones and Android tablets also report touch points.
+  const { platform: device, userAgent, maxTouchPoints } = navigator;
+  if (/android/i.test(`${device} ${userAgent}`)) return false;
+  if (/ipad/i.test(`${device} ${userAgent}`)) return true;
+  if (/iphone|ipod/i.test(`${device} ${userAgent}`)) return false;
+  return maxTouchPoints > 1 && (/^Mac/i.test(device) || /Macintosh/i.test(userAgent));
+}
+
 export function isMobile(): boolean {
   const p = currentPlatform();
   if (p === 'ios' || p === 'android') return true;
