@@ -32,8 +32,8 @@ en:
       port: "Port"
       invalidPort: "Port must be a whole number from 0 to 65535."
       token: "Server access token"
-      invalidToken: "Use a strong access token of 16–256 printable ASCII characters, without spaces."
-      tokenHint: "A strong token is required for non-loopback addresses such as 0.0.0.0. Use a trusted LAN or HTTPS."
+      invalidToken: "Use an access token of 8–256 printable ASCII characters, without spaces."
+      tokenHint: "Leave blank to generate a 16-character token in the startup log."
       start: "Start server"
       stop: "Stop server"
       running: "Running on {url}"
@@ -130,8 +130,8 @@ zh-CN:
       port: "端口"
       invalidPort: "端口必须是 0 到 65535 之间的整数。"
       token: "服务器访问令牌"
-      invalidToken: "请输入 16–256 个不含空格的可打印 ASCII 字符作为强令牌。"
-      tokenHint: "监听 0.0.0.0 等非回环地址时必须使用强令牌。请使用可信局域网或 HTTPS。"
+      invalidToken: "令牌须为 8–256 个不含空格的可打印 ASCII 字符。"
+      tokenHint: "留空会生成 16 位随机令牌，可在启动日志中查看。"
       start: "启动服务器"
       stop: "停止服务器"
       running: "运行中：{url}"
@@ -442,8 +442,7 @@ async function startServer() {
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(t('settings.server.invalidPort'));
     const host = serverHost.value.trim() || '127.0.0.1';
     const accessToken = serverToken.value || undefined;
-    const loopback = /^(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|::1|\[::1\])$/i.test(host);
-    if ((!loopback || accessToken) && (!accessToken || accessToken.length < 16 || accessToken.length > 256 || /[^!-~]/.test(accessToken))) {
+    if (accessToken && (accessToken.length < 8 || accessToken.length > 256 || /[^!-~]/.test(accessToken))) {
       throw new Error(t('settings.server.invalidToken'));
     }
     await saveSettings({ serverHost: host, serverPort: port });

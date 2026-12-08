@@ -1098,9 +1098,8 @@ fn renderer_client(seconds: u64) -> Result<reqwest::Client> {
 
 fn renderer_request(client: &reqwest::Client, method: reqwest::Method, url: reqwest::Url,
     access_token: Option<String>, managed_server_id: Option<String>) -> reqwest::RequestBuilder {
-    let token = access_token.filter(|token| !token.is_empty()).or_else(|| {
-        managed_server_id.and_then(|id| server::managed_access_token(&id, &url))
-    });
+    let token = managed_server_id.and_then(|id| server::managed_access_token(&id, &url))
+        .or_else(|| access_token.filter(|token| !token.is_empty()));
     let req = client.request(method, url).header(reqwest::header::ACCEPT, "application/json");
     if let Some(token) = token { req.bearer_auth(token) } else { req }
 }
@@ -1311,7 +1310,7 @@ mod tests {
     /// End-to-end smoke test for the phone → server upload path.
     ///
     /// Ignored by default because it needs a real `phi-tkc server` on 127.0.0.1:6787
-    /// and the test chart. Run with:
+    /// started with PHI_TKC_SERVER_TOKEN, and the test chart. Run with:
     ///   cargo test --offline remote_render_upload -- --ignored --nocapture
     #[tokio::test]
     #[ignore]
@@ -1335,7 +1334,8 @@ mod tests {
             info,
             config,
         };
-        let response = remote_render_upload("http://127.0.0.1:6787".to_owned(), params, None)
+        let token = std::env::var("PHI_TKC_SERVER_TOKEN").expect("set the test server access token");
+        let response = remote_render_upload("http://127.0.0.1:6787".to_owned(), params, Some(token.clone()))
             .await
             .expect("upload failed");
         let id = response.get("id").and_then(|id| id.as_str()).expect("no job id");
@@ -1347,6 +1347,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             let jobs: serde_json::Value = client
                 .get("http://127.0.0.1:6787/api/jobs")
+                .bearer_auth(&token)
                 .send()
                 .await
                 .unwrap()

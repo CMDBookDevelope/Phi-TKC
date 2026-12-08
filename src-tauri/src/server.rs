@@ -91,8 +91,8 @@ const CANCEL_GRACE: Duration = Duration::from_secs(5);
                   let this machine render them.\n\n\
                   The default host only accepts local connections; pass \
                   `--host 0.0.0.0` to reach it from a phone on the same network. \
-                  A network listener requires PHI_TKC_SERVER_TOKEN (at least 16 non-space \
-                  printable ASCII characters); enter it on the login page."
+                  Set PHI_TKC_SERVER_TOKEN (8–256 non-space \
+                  printable ASCII characters), or use the generated 16-character token in the startup log."
 )]
 pub struct ServerArgs {
     #[arg(long, default_value = "127.0.0.1")]
@@ -237,7 +237,10 @@ pub async fn start_managed(
         .await
         .with_context(|| format!("cannot bind {host}:{port}"))?;
     let address = listener.local_addr()?;
-    let auth = Auth::for_listener(address, access_token)?;
+    let auth = Auth::new(match access_token {
+        Some(value) if !value.is_empty() => Some(value),
+        _ => configured_token()?,
+    })?;
     let stop = CancellationToken::new();
     let state = AppState::new(resolve_assets(""), stop.clone())?;
     let app = build_app(&state, &auth);
@@ -249,7 +252,7 @@ pub async fn start_managed(
         connect_host: connect_ip(address.ip()).to_string(),
         port: address.port(),
         server_id: Some(state.server_id.clone()),
-        auth_required: auth.access_token().is_some(),
+        auth_required: true,
     };
     *managed = Some(Managed {
         host,
@@ -288,7 +291,7 @@ pub fn managed_status() -> ServerStatus {
             connect_host: connect_ip(server.address.ip()).to_string(),
             port: server.address.port(),
             server_id: Some(server.server_id.clone()),
-            auth_required: server.auth.access_token().is_some(),
+            auth_required: true,
         },
         None => ServerStatus {
             running: false,
@@ -328,26 +331,29 @@ pub(crate) fn managed_access_token(server_id: &str, base: &reqwest::Url) -> Opti
         && base.username().is_empty()
         && base.password().is_none()
         && actual == expected)
-        .then(|| server.auth.access_token().map(str::to_owned))
-        .flatten()
+        .then(|| server.auth.access_token())
+}
+
+fn configured_token() -> Result<Option<String>> {
+    match std::env::var("PHI_TKC_SERVER_TOKEN") {
+        Ok(token) => Ok(Some(token)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            anyhow::bail!("PHI_TKC_SERVER_TOKEN must be printable ASCII")
+        }
+    }
 }
 
 /// CLI entry: Ctrl+C (and TERM on Unix) uses the same drain path as the GUI.
 pub async fn run(args: ServerArgs) -> Result<()> {
     crate::logger::init();
-    let token = match std::env::var("PHI_TKC_SERVER_TOKEN") {
-        Ok(token) => Some(token),
-        Err(std::env::VarError::NotPresent) => None,
-        Err(std::env::VarError::NotUnicode(_)) => {
-            anyhow::bail!("PHI_TKC_SERVER_TOKEN must be printable ASCII")
-        }
-    };
+    let token = configured_token()?;
     let addr = format!("{}:{}", args.host, args.port);
     let listener = tokio::net::TcpListener::bind((args.host.as_str(), args.port))
         .await
         .with_context(|| format!("cannot bind {addr}"))?;
     let address = listener.local_addr()?;
-    let auth = Auth::for_listener(address, token)?;
+    let auth = Auth::new(token)?;
     let stop = CancellationToken::new();
     let state = AppState::new(resolve_assets(&args.assets), stop.clone())?;
     let app = build_app(&state, &auth);
@@ -2378,6 +2384,8 @@ fn now_secs() -> u64 {
 mod tests {
     use super::*;
 
+    const TEST_TOKEN: &str = "test-token-0000";
+
     fn test_state() -> AppState {
         AppState::new(PathBuf::from("unused"), CancellationToken::new()).unwrap()
     }
@@ -2387,7 +2395,7 @@ mod tests {
     ) -> (std::net::SocketAddr, tokio::task::JoinHandle<Result<()>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let auth = Auth::for_listener(addr, None).unwrap();
+        let auth = Auth::new(Some(TEST_TOKEN.to_owned())).unwrap();
         let app = build_app(st, &auth);
         (addr, tokio::spawn(serve(listener, app, st.clone())))
     }
@@ -2425,6 +2433,7 @@ mod tests {
         let post = |body: String| {
             client
                 .post(format!("http://{addr}/api/render"))
+                .bearer_auth(TEST_TOKEN)
                 .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
                 .body(body)
         };
@@ -2467,7 +2476,7 @@ mod tests {
         let (addr, server) = start_test_server(&st).await;
         async fn open(addr: std::net::SocketAddr) -> tokio::net::TcpStream {
             let mut sock = tokio::net::TcpStream::connect(addr).await.unwrap();
-            sock.write_all(format!("POST /api/render HTTP/1.1\r\nHost: {addr}\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: 65536\r\n\r\n--b\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\npartial bytes").as_bytes()).await.unwrap();
+            sock.write_all(format!("POST /api/render HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {TEST_TOKEN}\r\nContent-Type: multipart/form-data; boundary=b\r\nContent-Length: 65536\r\n\r\n--b\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\npartial bytes").as_bytes()).await.unwrap();
             sock
         }
         async fn permits(st: &AppState, count: usize) {
@@ -2484,6 +2493,7 @@ mod tests {
         permits(&st, 0).await;
         let busy = reqwest::Client::new()
             .post(format!("http://{addr}/api/render"))
+            .bearer_auth(TEST_TOKEN)
             .send()
             .await
             .unwrap();
@@ -2506,7 +2516,7 @@ mod tests {
         let st = test_state();
         let (addr, server) = start_test_server(&st).await;
         let mut socket = tokio::net::TcpStream::connect(addr).await.unwrap();
-        socket.write_all(format!("GET /render HTTP/1.1\r\nHost: {addr}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").as_bytes()).await.unwrap();
+        socket.write_all(format!("GET /render HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {TEST_TOKEN}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n").as_bytes()).await.unwrap();
         let mut reader = BufReader::new(socket);
         let mut first = String::new();
         tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut first))

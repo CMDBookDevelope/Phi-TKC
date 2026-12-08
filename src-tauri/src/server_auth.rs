@@ -11,8 +11,7 @@ use axum::{
 use serde::Deserialize;
 use std::{
     collections::VecDeque,
-    net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
@@ -20,6 +19,8 @@ use subtle::ConstantTimeEq;
 const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 const MAX_SESSIONS: usize = 128;
 const LOGIN_HTML: &str = include_str!("server_login.html");
+const TOKEN_SETTINGS: &str = "/settings/token";
+const INVALID_TOKEN: &str = "Use 8–256 printable ASCII characters without spaces. / 请输入 8–256 个不含空格的可打印 ASCII 字符。";
 
 #[derive(Clone)]
 pub(crate) struct Auth(Arc<Gate>);
@@ -34,36 +35,85 @@ impl WebSession {
 }
 
 struct Gate {
-    token: Option<String>,
     cookie_name: String,
-    sessions: Mutex<VecDeque<(String, Instant)>>,
+    state: Mutex<Credentials>,
     failed_logins: Mutex<VecDeque<Instant>>,
 }
 
+struct Credentials {
+    token: String,
+    sessions: VecDeque<(String, Instant)>,
+}
+
+fn valid_token(token: &str) -> bool {
+    (8..=256).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+impl Credentials {
+    fn matches_token(&self, token: &str) -> bool {
+        bool::from(self.token.as_bytes().ct_eq(token.as_bytes()))
+    }
+
+    fn session_valid(&self, supplied: &str) -> bool {
+        let now = Instant::now();
+        supplied.len() == 64
+            && self.sessions.iter().any(|(key, expiry)| {
+                *expiry > now && bool::from(key.as_bytes().ct_eq(supplied.as_bytes()))
+            })
+    }
+
+    fn insert_session(&mut self, key: String) {
+        let now = Instant::now();
+        self.sessions.retain(|(_, expiry)| *expiry > now);
+        if self.sessions.len() >= MAX_SESSIONS {
+            self.sessions.pop_front();
+        }
+        self.sessions.push_back((key, now + SESSION_TTL));
+    }
+}
+
 impl Auth {
-    pub(crate) fn for_listener(addr: SocketAddr, token: Option<String>) -> Result<Self> {
-        let token = token.filter(|token| !token.is_empty());
-        if let Some(token) = &token {
-            if !(16..=256).contains(&token.len()) || !token.bytes().all(|b| b.is_ascii_graphic()) {
-                bail!("The render server access token must be 16–256 printable ASCII characters without spaces");
+    pub(crate) fn new(token: Option<String>) -> Result<Self> {
+        let configured = token.filter(|token| !token.is_empty());
+        let generated = configured.is_none();
+        let token = match configured {
+            Some(token) if valid_token(&token) => token,
+            Some(_) => bail!("The render server access token must be 8–256 printable ASCII characters without spaces"),
+            None => {
+                const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+                random_bytes::<16>()?.into_iter().map(|byte| ALPHABET[(byte & 63) as usize] as char).collect()
             }
-        } else if !loopback(addr.ip()) {
-            bail!("Non-loopback render server listeners require an access token (set PHI_TKC_SERVER_TOKEN for the CLI)");
+        };
+        let cookie_name = format!("phitkc_render_{}", random_hex::<8>()?);
+        if generated {
+            log::info!("[server] Generated WebUI access token: {token}");
         }
         Ok(Self(Arc::new(Gate {
-            cookie_name: format!("phitkc_render_{}", random_hex::<8>()?),
-            token,
-            sessions: Mutex::new(VecDeque::new()),
+            cookie_name,
+            state: Mutex::new(Credentials {
+                token,
+                sessions: VecDeque::new(),
+            }),
             failed_logins: Mutex::new(VecDeque::new()),
         })))
     }
 
-    pub(crate) fn access_token(&self) -> Option<&str> {
-        self.0.token.as_deref()
+    fn state(&self) -> MutexGuard<'_, Credentials> {
+        self.0.state.lock().unwrap_or_else(|err| err.into_inner())
+    }
+
+    pub(crate) fn access_token(&self) -> String {
+        self.state().token.clone()
     }
 
     pub(crate) fn protect(&self, router: Router) -> Router {
         router
+            .merge(
+                Router::new()
+                    .route(TOKEN_SETTINGS, get(token_page).post(change_token))
+                    .layer(DefaultBodyLimit::max(4096))
+                    .with_state(self.clone()),
+            )
             .layer(middleware::from_fn_with_state(self.clone(), authorize))
             .merge(
                 Router::new()
@@ -74,35 +124,19 @@ impl Auth {
             )
     }
 
-    fn token_matches(&self, provided: &str) -> bool {
-        self.access_token()
-            .is_some_and(|token| bool::from(token.as_bytes().ct_eq(provided.as_bytes())))
-    }
-
     fn session(&self, headers: &HeaderMap) -> Option<String> {
         let supplied = headers
             .get_all(header::COOKIE)
             .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(';'))
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(';'))
             .filter_map(|pair| pair.trim().split_once('='))
             .find_map(|(name, value)| (name == self.0.cookie_name).then_some(value))?;
         self.session_valid(supplied).then(|| supplied.to_owned())
     }
 
-    fn session_valid(&self, supplied: &str) -> bool {
-        if supplied.len() != 64 {
-            return false;
-        }
-        let now = Instant::now();
-        self.0
-            .sessions
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .iter()
-            .any(|(key, expires)| {
-                *expires > now && bool::from(key.as_bytes().ct_eq(supplied.as_bytes()))
-            })
+    fn session_valid(&self, key: &str) -> bool {
+        self.state().session_valid(key)
     }
 
     fn allow_failed_login(&self) -> bool {
@@ -135,12 +169,16 @@ impl Auth {
     }
 }
 
-fn random_hex<const N: usize>() -> Result<String> {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
+fn random_bytes<const N: usize>() -> Result<[u8; N]> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes)
         .map_err(|error| anyhow::anyhow!("OS randomness unavailable: {error}"))?;
-    Ok(bytes
+    Ok(bytes)
+}
+
+fn random_hex<const N: usize>() -> Result<String> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    Ok(random_bytes::<N>()?
         .into_iter()
         .flat_map(|b| {
             [
@@ -151,22 +189,10 @@ fn random_hex<const N: usize>() -> Result<String> {
         .collect())
 }
 
-fn loopback(ip: IpAddr) -> bool {
-    ip.is_loopback()
-        || matches!(ip, IpAddr::V6(v6) if v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()))
-}
-
 fn host(headers: &HeaderMap) -> Option<&str> {
-    headers.get(header::HOST).and_then(|v| v.to_str().ok())
-}
-
-fn local_host(headers: &HeaderMap) -> bool {
-    host(headers)
-        .and_then(|v| v.parse::<axum::http::uri::Authority>().ok())
-        .is_some_and(|authority| {
-            let name = authority.host().trim_matches(['[', ']']);
-            name.eq_ignore_ascii_case("localhost") || name.parse::<IpAddr>().is_ok_and(loopback)
-        })
+    headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
 }
 
 /// Returns the browser's validated origin scheme when present. An Origin from
@@ -206,6 +232,9 @@ fn origin(headers: &HeaderMap) -> Result<Option<&str>, StatusCode> {
 fn safe_next(value: Option<&str>) -> &str {
     let value = value.unwrap_or("/");
     let (path, query) = value.split_once('?').unwrap_or((value, ""));
+    if path == TOKEN_SETTINGS && query.is_empty() {
+        return TOKEN_SETTINGS;
+    }
     if !matches!(query, "" | "inline=1" | "inline=true") {
         return "/";
     }
@@ -236,10 +265,10 @@ fn uncached(mut response: Response) -> Response {
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response.headers_mut().insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
+    response
+        .headers_mut()
+        .entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("no-referrer"));
     response.headers_mut().insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
@@ -259,14 +288,9 @@ async fn authorize(State(auth): State<Auth>, mut req: Request, next: Next) -> Re
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.split_once(' '))
         .is_some_and(|(scheme, token)| {
-            scheme.eq_ignore_ascii_case("bearer") && auth.token_matches(token)
+            scheme.eq_ignore_ascii_case("bearer") && auth.state().matches_token(token)
         });
-    if auth.access_token().is_none() {
-        // Disallow remote domains which resolve (or rebind) to the loopback listener.
-        if !local_host(headers) {
-            return uncached(StatusCode::FORBIDDEN.into_response());
-        }
-    } else if !token_matches {
+    if !token_matches {
         let Some(key) = auth.session(headers) else {
             if headers.contains_key(header::AUTHORIZATION) && !auth.allow_failed_login() {
                 return uncached(
@@ -275,6 +299,7 @@ async fn authorize(State(auth): State<Auth>, mut req: Request, next: Next) -> Re
             }
             let document = req.method() == Method::GET
                 && (req.uri().path() == "/"
+                    || req.uri().path() == TOKEN_SETTINGS
                     || (!websocket
                         && headers
                             .get(header::ACCEPT)
@@ -317,12 +342,60 @@ struct Login {
     next: Option<String>,
 }
 
-fn page(status: StatusCode, target: &str, error: &str) -> Response {
+#[derive(Clone, Copy)]
+enum FormPage {
+    Login,
+    ChangeToken,
+}
+
+fn page(status: StatusCode, target: &str, message: &str, form: FormPage) -> Response {
+    let (title, intro, action, label, autocomplete, button, link) = match form {
+        FormPage::Login => (
+            "Phi-TKC Render Server",
+            "Enter the server access token to continue. / 输入访问令牌后进入渲染界面。",
+            "/login",
+            "Access token / 访问令牌",
+            "current-password",
+            "Sign in / 登录",
+            "",
+        ),
+        FormPage::ChangeToken => (
+            "Change access token / 修改访问令牌",
+            INVALID_TOKEN,
+            TOKEN_SETTINGS,
+            "New access token / 新访问令牌",
+            "new-password",
+            "Save / 保存",
+            r#"<p><a href="/">Back to renderer / 返回渲染界面</a></p>"#,
+        ),
+    };
     let html = LOGIN_HTML
+        .replace("%%TITLE%%", title)
+        .replace("%%INTRO%%", intro)
+        .replace("%%ACTION%%", action)
+        .replace("%%LABEL%%", label)
+        .replace("%%AUTOCOMPLETE%%", autocomplete)
+        .replace("%%SUBMIT%%", button)
+        .replace("%%LINK%%", link)
         .replace("%%NEXT%%", &escape_attribute(target))
-        .replace("%%ERROR%%", error);
+        .replace("%%ERROR%%", message);
     let mut response = uncached((status, Html(html)).into_response());
+    // no-referrer makes a browser's form POST serialize Origin as `null`.
+    // This form only submits to this origin and still requires its Origin.
+    response.headers_mut().insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
     response.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"));
+    response
+}
+
+fn session_redirect(auth: &Auth, target: &str, key: &str, secure: bool) -> Response {
+    let mut response = uncached(Redirect::to(target).into_response());
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        auth.cookie(key, SESSION_TTL.as_secs(), secure),
+    );
     response
 }
 
@@ -332,41 +405,45 @@ async fn login_page(
     Query(query): Query<ReturnTo>,
 ) -> Response {
     let target = safe_next(query.next.as_deref());
-    if auth.access_token().is_none() {
-        if !local_host(&headers) {
-            return uncached(StatusCode::FORBIDDEN.into_response());
-        }
-        return uncached(Redirect::to(target).into_response());
-    }
     if auth.session(&headers).is_some() {
         return uncached(Redirect::to(target).into_response());
     }
-    page(StatusCode::OK, target, "")
+    page(StatusCode::OK, target, "", FormPage::Login)
 }
 
-async fn login(State(auth): State<Auth>, headers: HeaderMap, Form(form): Form<Login>) -> Response {
-    let Ok(Some(scheme)) = origin(&headers) else {
-        return uncached(StatusCode::FORBIDDEN.into_response());
+async fn login(
+    State(auth): State<Auth>,
+    headers: HeaderMap,
+    form: Result<Form<Login>, axum::extract::rejection::FormRejection>,
+) -> Response {
+    use FormPage::Login as LoginPage;
+    let Ok(Form(form)) = form else {
+        return page(
+            StatusCode::BAD_REQUEST,
+            "/",
+            "Invalid login form. / 登录表单无效。",
+            LoginPage,
+        );
     };
     let target = safe_next(form.next.as_deref());
-    if auth.access_token().is_none() {
-        if !local_host(&headers) {
-            return uncached(StatusCode::FORBIDDEN.into_response());
-        }
-        return uncached(Redirect::to(target).into_response());
-    }
-    if !auth.token_matches(&form.token) {
+    let Ok(Some(scheme)) = origin(&headers) else {
+        return page(StatusCode::FORBIDDEN, target, "Open the login page from the render server and try again. / 请直接打开渲染服务器的登录页后重试。", LoginPage);
+    };
+    let mut state = auth.state();
+    if !state.matches_token(&form.token) {
         if !auth.allow_failed_login() {
             return page(
                 StatusCode::TOO_MANY_REQUESTS,
                 target,
                 "Too many attempts. Try again in a minute. / 尝试过多，请稍后再试。",
+                LoginPage,
             );
         }
         return page(
             StatusCode::UNAUTHORIZED,
             target,
             "Invalid access token. / 访问令牌不正确。",
+            LoginPage,
         );
     }
     let Ok(key) = random_hex::<32>() else {
@@ -374,37 +451,82 @@ async fn login(State(auth): State<Auth>, headers: HeaderMap, Form(form): Form<Lo
             StatusCode::INTERNAL_SERVER_ERROR,
             target,
             "Unable to create a session. / 无法创建会话。",
+            LoginPage,
         );
     };
-    let mut sessions = auth
-        .0
-        .sessions
-        .lock()
-        .unwrap_or_else(|err| err.into_inner());
-    let now = Instant::now();
-    sessions.retain(|(_, expiry)| *expiry > now);
-    if sessions.len() >= MAX_SESSIONS {
-        sessions.pop_front();
+    state.insert_session(key.clone());
+    session_redirect(&auth, target, &key, scheme == "https")
+}
+
+async fn token_page(Query(query): Query<TokenPageQuery>) -> Response {
+    let message = if query.saved == Some(1) {
+        "Access token updated. / 访问令牌已更新。"
+    } else {
+        ""
+    };
+    page(StatusCode::OK, "/", message, FormPage::ChangeToken)
+}
+
+#[derive(Deserialize)]
+struct TokenPageQuery {
+    saved: Option<u8>,
+}
+
+async fn change_token(
+    State(auth): State<Auth>,
+    headers: HeaderMap,
+    form: Result<Form<Login>, axum::extract::rejection::FormRejection>,
+) -> Response {
+    use FormPage::ChangeToken as TokenPage;
+    let (Ok(Some(scheme)), Some(session)) = (origin(&headers), auth.session(&headers)) else {
+        return page(
+            StatusCode::FORBIDDEN,
+            "/",
+            "Sign in again to change the access token. / 请重新登录后修改令牌。",
+            TokenPage,
+        );
+    };
+    let Ok(Form(form)) = form else {
+        return page(StatusCode::BAD_REQUEST, "/", INVALID_TOKEN, TokenPage);
+    };
+    if !valid_token(&form.token) {
+        return page(StatusCode::BAD_REQUEST, "/", INVALID_TOKEN, TokenPage);
     }
-    sessions.push_back((key.clone(), now + SESSION_TTL));
-    let mut response = uncached(Redirect::to(target).into_response());
-    response.headers_mut().insert(
-        header::SET_COOKIE,
-        auth.cookie(&key, SESSION_TTL.as_secs(), scheme == "https"),
-    );
-    response
+    let Ok(key) = random_hex::<32>() else {
+        return page(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "/",
+            "Unable to create a session. / 无法创建会话。",
+            TokenPage,
+        );
+    };
+    let mut state = auth.state();
+    // Recheck after acquiring the lock in case a concurrent edit or logout revoked this session.
+    if !state.session_valid(&session) {
+        return page(
+            StatusCode::FORBIDDEN,
+            "/",
+            "Sign in again to change the access token. / 请重新登录后修改令牌。",
+            TokenPage,
+        );
+    }
+    state.token = form.token;
+    state.sessions.clear();
+    state.insert_session(key.clone());
+    session_redirect(&auth, "/settings/token?saved=1", &key, scheme == "https")
 }
 
 async fn logout(State(auth): State<Auth>, headers: HeaderMap) -> Response {
     let Ok(Some(scheme)) = origin(&headers) else {
-        return uncached(StatusCode::FORBIDDEN.into_response());
+        return page(
+            StatusCode::FORBIDDEN,
+            "/",
+            "Unable to sign out from this page. / 无法从此页面退出登录。",
+            FormPage::Login,
+        );
     };
     if let Some(key) = auth.session(&headers) {
-        auth.0
-            .sessions
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .retain(|(stored, _)| stored != &key);
+        auth.state().sessions.retain(|(stored, _)| stored != &key);
     }
     let mut response = uncached(Redirect::to("/").into_response());
     response
@@ -422,35 +544,35 @@ mod tests {
     const TOKEN: &str = "safe-test-token-0000";
 
     fn setup(token: Option<&str>) -> Router {
-        let addr = if token.is_some() {
-            "0.0.0.0:6787"
-        } else {
-            "127.0.0.1:6787"
-        };
-        Auth::for_listener(addr.parse().unwrap(), token.map(str::to_owned))
-            .unwrap()
-            .protect(
-                Router::new()
-                    .route("/", get(|| async { "WebUI" }))
-                    .route("/render", get(|| async { "socket handler" }))
-                    .route("/api/render", post(|| async { "render handler" }))
-                    .route(
-                        "/api/jobs/{id}/download",
-                        get(|| async { "download handler" }),
-                    ),
-            )
+        Auth::new(token.map(str::to_owned)).unwrap().protect(
+            Router::new()
+                .route("/", get(|| async { "WebUI" }))
+                .route("/render", get(|| async { "socket handler" }))
+                .route("/api/render", post(|| async { "render handler" }))
+                .route(
+                    "/api/jobs/{id}/download",
+                    get(|| async { "download handler" }),
+                ),
+        )
     }
 
     #[test]
-    fn non_loopback_needs_valid_token() {
-        for addr in ["0.0.0.0:1", "[::]:1", "192.168.0.2:1"] {
-            assert!(Auth::for_listener(addr.parse().unwrap(), None).is_err());
-            assert!(Auth::for_listener(addr.parse().unwrap(), Some("short".into())).is_err());
-            assert!(Auth::for_listener(addr.parse().unwrap(), Some(TOKEN.into())).is_ok());
+    fn validates_and_generates_access_tokens() {
+        let token = Auth::new(None).unwrap().access_token();
+        assert_eq!(token.len(), 16);
+        assert!(token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')));
+        assert_ne!(
+            token,
+            Auth::new(Some(String::new())).unwrap().access_token()
+        );
+        assert!(Auth::new(Some("seven77".into())).is_err());
+        assert!(Auth::new(Some("not valid".into())).is_err());
+        for text in ["valid888".to_owned(), "x".repeat(256)] {
+            assert_eq!(Auth::new(Some(text.clone())).unwrap().access_token(), text);
         }
-        for addr in ["127.0.0.1:1", "[::1]:1", "[::ffff:127.0.0.1]:1"] {
-            assert!(Auth::for_listener(addr.parse().unwrap(), None).is_ok());
-        }
+        assert!(Auth::new(Some("x".repeat(257))).is_err());
         for next in [
             "//other",
             "/api/jobs/../download",
@@ -507,14 +629,14 @@ mod tests {
         let result = setup(None)
             .oneshot(
                 Request::builder()
-                    .uri("/")
+                    .uri("/api/render")
                     .header(header::HOST, "other.example:6787")
                     .body(Body::empty())
                     .unwrap(),
             )
             .await
             .unwrap();
-        assert_eq!(result.status(), StatusCode::FORBIDDEN);
+        assert_eq!(result.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
@@ -547,6 +669,7 @@ mod tests {
             .oneshot(request("GET", &location).body(Body::empty()).unwrap())
             .await
             .unwrap();
+        assert_eq!(response.headers()[header::REFERRER_POLICY], "same-origin");
         let html = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
         assert!(String::from_utf8_lossy(&html).contains(path));
         let response = app
@@ -615,5 +738,111 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+    #[tokio::test]
+    async fn token_change_revokes_old_credentials_and_keeps_the_submitting_browser() {
+        let app = setup(Some(TOKEN));
+        let address = "127.0.0.1:6787";
+        let same_origin = "http://127.0.0.1:6787";
+        let submit = |path, value: &str, origin: &str| {
+            Request::builder()
+                .method("POST")
+                .uri(path)
+                .header(header::HOST, address)
+                .header(header::ORIGIN, origin)
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!("token={value}")))
+                .unwrap()
+        };
+        let rejected = app
+            .clone()
+            .oneshot(submit("/login", TOKEN, "null"))
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            rejected.headers()[header::CONTENT_TYPE],
+            "text/html; charset=utf-8"
+        );
+        let login = app
+            .clone()
+            .oneshot(submit("/login", TOKEN, same_origin))
+            .await
+            .unwrap();
+        let cookie = login.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        let change_page = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(TOKEN_SETTINGS)
+                    .header(header::HOST, address)
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(change_page.status(), StatusCode::OK);
+        assert_eq!(
+            change_page.headers()[header::REFERRER_POLICY],
+            "same-origin"
+        );
+        let mut change = submit(TOKEN_SETTINGS, "newtok88", "https://foreign.example");
+        change
+            .headers_mut()
+            .insert(header::COOKIE, cookie.parse().unwrap());
+        assert_eq!(
+            app.clone().oneshot(change).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        let mut change = submit(TOKEN_SETTINGS, "newtok88", same_origin);
+        change
+            .headers_mut()
+            .insert(header::COOKIE, cookie.parse().unwrap());
+        let saved = app.clone().oneshot(change).await.unwrap();
+        assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+        let new_cookie = saved.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap();
+        assert_ne!(new_cookie, cookie);
+        let get = |name, value: &str| {
+            Request::builder()
+                .uri("/api/jobs/abc/download")
+                .header(header::HOST, address)
+                .header(name, value)
+                .body(Body::empty())
+                .unwrap()
+        };
+        for (header, value, code) in [
+            (header::COOKIE, cookie.to_owned(), StatusCode::UNAUTHORIZED),
+            (header::COOKIE, new_cookie.to_owned(), StatusCode::OK),
+            (
+                header::AUTHORIZATION,
+                format!("Bearer {TOKEN}"),
+                StatusCode::UNAUTHORIZED,
+            ),
+            (
+                header::AUTHORIZATION,
+                "Bearer newtok88".to_owned(),
+                StatusCode::OK,
+            ),
+        ] {
+            assert_eq!(
+                app.clone()
+                    .oneshot(get(header, &value))
+                    .await
+                    .unwrap()
+                    .status(),
+                code
+            );
+        }
     }
 }

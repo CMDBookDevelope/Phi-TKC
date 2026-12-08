@@ -203,18 +203,16 @@ Phi-TKC -i song.pez --result --ending 5
 电脑端也可以直接在「设置 → 渲染服务器」里点「启动服务器」。
 
 ```bash
-# 默认只监听本机；浏览器直接打开 http://127.0.0.1:6787/
+# 默认只监听本机，启动日志会显示生成的令牌
 Phi-TKC server
 
-# 局域网访问：先在终端设置随机令牌，再保留 0.0.0.0 监听
-read -rsp 'Render server token: ' PHI_TKC_SERVER_TOKEN; echo
-export PHI_TKC_SERVER_TOKEN
+# 在局域网内开放服务
 Phi-TKC server --host 0.0.0.0 --port 6787
-unset PHI_TKC_SERVER_TOKEN
 ```
 
-非本机监听必须配置访问令牌（16–256 个不含空格的可打印 ASCII 字符，建议使用至少 32 个随机字符）。
-也可在电脑端「设置 → 渲染服务器」填写。浏览器打开 `http://<电脑IP>:6787/` 后在登录页输入令牌；
+可用环境变量 `PHI_TKC_SERVER_TOKEN` 或电脑端「设置 → 渲染服务器」指定令牌，须为 8–256 个不含空格的可打印 ASCII 字符。
+留空时生成 16 位随机令牌并写入启动日志。登录后可在 WebUI「设置 → 服务器」修改本次运行的令牌，其他浏览器会话会失效。
+浏览器打开 `http://<电脑IP>:6787/` 后在登录页输入令牌；
 手机 App 在「设置 → 远程渲染器」填写地址和同一令牌，退出 App 后需重新输入。令牌不会保存在浏览器 URL、
 下载链接或 App 配置中。普通 HTTP 不加密，仅用于可信网络；跨网请使用 HTTPS 反向代理或 VPN，不建议直接暴露到公网。
 
