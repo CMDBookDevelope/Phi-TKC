@@ -1,0 +1,127 @@
+.category-wheel {
+  --wheel-ease: cubic-bezier(.65, 0, .35, 1);
+  --wheel-duration: 340ms;
+  --wheel-step: 10%;
+  position: relative;
+  block-size: min(100%, 470px);
+  align-self: center;
+  z-index: 1;
+  isolation: isolate;
+}
+.category-wheel__arc {
+  position: absolute;
+  inset: 3% auto 3% -94px;
+  inline-size: 132px;
+  border: 1px solid rgba(var(--main-color-rgb), .27);
+  border-radius: 50%;
+  background: rgba(var(--bg-color-rgb), .17);
+  box-shadow: 0 0 22px rgba(var(--bg-color-rgb), .08);
+  transform-origin: left center;
+  transition: transform var(--wheel-duration) var(--wheel-ease), background var(--wheel-duration) var(--wheel-ease);
+  pointer-events: none;
+}
+.is-expanded .category-wheel__arc {
+  transform: scaleX(1.62);
+  background: rgba(var(--bg-color-rgb), .24);
+}
+.category-wheel__toggle {
+  position: absolute;
+  z-index: 2;
+  inset: 50% auto auto 0;
+  inline-size: 32px;
+  block-size: 44px;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  color: var(--main-color);
+  cursor: pointer;
+  border-radius: 11px;
+  touch-action: manipulation;
+}
+.category-wheel__toggle:hover { background: rgba(var(--main-color-rgb), .08); }
+.category-wheel__entries { position: absolute; inset: 0; pointer-events: none; }
+.category-wheel__slot {
+  position: absolute;
+  display: grid;
+  align-items: center;
+  inset: calc(50% + var(--wheel-slot) * var(--wheel-step)) 0 auto 0;
+  transform: translateY(-50%);
+  block-size: min(9.7%, 42px);
+  transition:
+    top var(--wheel-duration) var(--wheel-ease),
+    opacity var(--wheel-duration) var(--wheel-ease),
+    filter var(--wheel-duration) var(--wheel-ease);
+}
+.category-wheel__dot {
+  position: absolute;
+  inset-inline-start: calc(33px - var(--dot-inset));
+  border-radius: 50%;
+  inline-size: 5px;
+  block-size: 5px;
+  background: rgba(var(--main-color-rgb), .49);
+  transform: translateX(-50%);
+  transition:
+    opacity var(--wheel-duration) var(--wheel-ease),
+    left var(--wheel-duration) var(--wheel-ease),
+    transform var(--wheel-duration) var(--wheel-ease),
+    background var(--wheel-duration) var(--wheel-ease);
+}
+.is-current .category-wheel__dot {
+  transform: translateX(-50%) scale(1.65);
+  background: var(--main-color);
+}
+.is-expanded .category-wheel__dot { opacity: 0; }
+.category-wheel__item {
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  min-block-size: 100%;
+  max-inline-size: calc(100% - 37px + var(--wheel-inset));
+  margin-inline-start: calc(36px - var(--wheel-inset));
+  opacity: 0;
+  transform: translateX(-20px) scale(.87);
+  transform-origin: left center;
+  color: rgba(var(--main-color-rgb), .85);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.15;
+  text-align: start;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    transform var(--wheel-duration) var(--wheel-ease),
+    margin-inline-start var(--wheel-duration) var(--wheel-ease),
+    opacity var(--wheel-duration) var(--wheel-ease),
+    background var(--wheel-duration) var(--wheel-ease),
+    border-color var(--wheel-duration) var(--wheel-ease),
+    box-shadow var(--wheel-duration) var(--wheel-ease) !important;
+}
+.category-wheel__item span { min-width: 0; overflow-wrap: anywhere; }
+.category-wheel__item .v-icon { flex: none; }
+.is-expanded .category-wheel__item {
+  opacity: .88;
+  transform: none;
+  pointer-events: auto;
+}
+.is-expanded .category-wheel__item:is(:hover, :focus-visible),
+.is-expanded .is-current .category-wheel__item {
+  opacity: 1;
+  color: var(--main-color);
+  background: rgba(var(--main-color-rgb), .12);
+  border-color: rgba(var(--main-color-rgb), .26);
+}
+.category-wheel button:focus-visible { outline: 2px solid var(--main-color); outline-offset: -2px; }
+.category-wheel__slot.is-hidden,
+.wheel-slot-enter-from,
+.wheel-slot-leave-to {
+  top: calc(50% + var(--wheel-seam) * var(--wheel-step));
+  opacity: 0;
+  filter: blur(5px);
+}
+.wheel-slot-leave-active .category-wheel__item { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  .category-wheel__arc, .category-wheel__slot, .category-wheel__dot, .category-wheel__item { transition: none !important; }
+}

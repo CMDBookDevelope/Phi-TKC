@@ -59,7 +59,11 @@ const WEBUI_OPTIONS_JS: &str = include_str!("server_webui_options.js");
 /// The desktop stylesheet is served as-is so the WebUI shares the PC UI's glass
 /// classes, colour variables, scrollbars and transitions instead of re-implementing
 /// them. `include_str!` keeps the single-file server binary self-contained.
-const WEBUI_CSS: &str = include_str!("../../src/assets/main.css");
+const WEBUI_CSS: &str = concat!(
+    include_str!("../../src/assets/main.css"),
+    "\n",
+    include_str!("../../src/components/categoryWheel.css"),
+);
 const THEME_COLOR_JS: &str = include_str!("../../src/themeColor.js");
 const LOGO_PNG: &[u8] = include_bytes!("../../public/phi-tklogo.png");
 const MIB: u64 = 1024 * 1024;
@@ -103,6 +107,9 @@ pub struct ServerArgs {
     /// Assets folder; auto-detected (exe dir, /usr/lib/ptkc-assets) when empty.
     #[arg(long, default_value = "")]
     pub assets: String,
+    /// Prevent changing the access token from the WebUI.
+    #[arg(long)]
+    pub disable_token_change: bool,
 }
 
 #[derive(Clone, Serialize)]
@@ -168,6 +175,7 @@ struct AppState {
     stop: CancellationToken,
     assets: PathBuf,
     capabilities: Arc<tokio::sync::OnceCell<Result<Capabilities, ()>>>,
+    allow_token_change: bool,
     server_id: String,
 }
 
@@ -192,6 +200,7 @@ impl AppState {
             stop,
             assets,
             capabilities: Arc::default(),
+            allow_token_change: true,
             server_id: format!(
                 "{}-{}-{}",
                 std::process::id(),
@@ -358,7 +367,8 @@ pub async fn run(args: ServerArgs) -> Result<()> {
     let address = listener.local_addr()?;
     let auth = Auth::new(token)?;
     let stop = CancellationToken::new();
-    let state = AppState::new(resolve_assets(&args.assets), stop.clone())?;
+    let mut state = AppState::new(resolve_assets(&args.assets), stop.clone())?;
+    state.allow_token_change = !args.disable_token_change;
     let app = build_app(&state, &auth);
     log::info!("Phi-TKC render server listening on http://{address}/");
     let signals = tokio::spawn(async move {
@@ -401,7 +411,7 @@ fn build_app(state: &AppState, auth: &Auth) -> Router {
         .route("/api/jobs/{id}/cancel", post(cancel))
         .route("/render", get(ws))
         .with_state(state.clone());
-    auth.protect(app)
+    auth.protect(app, state.allow_token_change)
 }
 
 async fn serve(listener: tokio::net::TcpListener, app: Router, state: AppState) -> Result<()> {
@@ -649,8 +659,13 @@ fn resolve_assets(arg: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/usr/lib/ptkc-assets"))
 }
 
-async fn webui() -> Html<&'static str> {
-    Html(WEBUI)
+async fn webui(State(state): State<AppState>) -> Html<String> {
+    let token_control = if state.allow_token_change {
+        r#"<a class="btn ghost" href="/settings/token">修改访问令牌</a>"#
+    } else {
+        r#"<button class="btn ghost" type="button" disabled>修改访问令牌</button><span class="hint">服务器已禁用网页令牌修改</span>"#
+    };
+    Html(WEBUI.replace("%%TOKEN_CHANGE_CONTROL%%", token_control))
 }
 
 async fn webui_css() -> impl IntoResponse {
@@ -2450,6 +2465,91 @@ mod tests {
         let auth = Auth::new(Some(TEST_TOKEN.to_owned())).unwrap();
         let app = build_app(st, &auth);
         (addr, tokio::spawn(serve(listener, app, st.clone())))
+    }
+
+    #[tokio::test]
+    async fn cli_can_disable_webui_token_changes() {
+        use axum::{
+            body::{to_bytes, Body},
+            http::Request,
+        };
+        use tower::ServiceExt;
+
+        for disabled in [false, true] {
+            let args = if disabled {
+                vec!["server", "--disable-token-change"]
+            } else {
+                vec!["server"]
+            };
+            let settings = ServerArgs::try_parse_from(args).unwrap();
+            assert_eq!(settings.disable_token_change, disabled);
+            let mut state = test_state();
+            state.allow_token_change = !settings.disable_token_change;
+            let auth = Auth::new(Some(TEST_TOKEN.to_owned())).unwrap();
+            let app = build_app(&state, &auth);
+            let login = app
+                .clone()
+                .oneshot(
+                    Request::post("/login")
+                        .header(header::HOST, "localhost:6787")
+                        .header(header::ORIGIN, "http://localhost:6787")
+                        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                        .body(Body::from(format!("token={TEST_TOKEN}")))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(login.status(), StatusCode::SEE_OTHER);
+            let cookie = login.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap();
+            let page = app
+                .clone()
+                .oneshot(
+                    Request::get("/")
+                        .header(header::COOKIE, cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(page.status(), StatusCode::OK);
+            let body = to_bytes(page.into_body(), 512 * 1024).await.unwrap();
+            let html = std::str::from_utf8(&body).unwrap();
+            assert_eq!(html.contains(r#"href="/settings/token""#), !disabled);
+            assert_eq!(html.contains("disabled>修改访问令牌"), disabled);
+            let changed = app
+                .oneshot(
+                    Request::post("/settings/token")
+                        .header(header::HOST, "localhost:6787")
+                        .header(header::ORIGIN, "http://localhost:6787")
+                        .header(header::COOKIE, cookie)
+                        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                        .body(Body::from("token=next-token-0000"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                changed.status(),
+                if disabled {
+                    StatusCode::NOT_FOUND
+                } else {
+                    StatusCode::SEE_OTHER
+                }
+            );
+            assert_eq!(
+                auth.access_token(),
+                if disabled {
+                    TEST_TOKEN
+                } else {
+                    "next-token-0000"
+                }
+            );
+        }
     }
 
     fn test_job(finished: Option<Instant>, artifact: Option<Arc<Artifact>>) -> Job {

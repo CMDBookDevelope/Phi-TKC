@@ -106,14 +106,16 @@ impl Auth {
         self.state().token.clone()
     }
 
-    pub(crate) fn protect(&self, router: Router) -> Router {
-        router
-            .merge(
+    pub(crate) fn protect(&self, mut router: Router, allow_token_change: bool) -> Router {
+        if allow_token_change {
+            router = router.merge(
                 Router::new()
                     .route(TOKEN_SETTINGS, get(token_page).post(change_token))
                     .layer(DefaultBodyLimit::max(4096))
                     .with_state(self.clone()),
-            )
+            );
+        }
+        router
             .layer(middleware::from_fn_with_state(self.clone(), authorize))
             .merge(
                 Router::new()
@@ -553,6 +555,7 @@ mod tests {
                     "/api/jobs/{id}/download",
                     get(|| async { "download handler" }),
                 ),
+            true,
         )
     }
 

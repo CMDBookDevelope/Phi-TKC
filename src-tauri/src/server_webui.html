@@ -356,58 +356,56 @@
     color: var(--main-color); background: rgba(var(--main-color-rgb), .16); border-color: rgba(var(--main-color-rgb), .55);
   }
   .settings-stack:not(.active) { display: none; }
+  .category-nav .category-wheel { display: none; }
+  .category-wheel__toggle {
+    color: var(--main-color); border: 1px solid var(--stroke); background: var(--chrome);
+  }
+  .category-wheel__toggle svg, .category-wheel__item svg { width: 17px; height: 17px; flex: none; }
+  .category-wheel__toggle[aria-expanded=true] svg { transform: rotate(180deg); }
+  .category-wheel__slot.is-hidden .category-wheel__item { pointer-events: none; }
 
   @media (min-width: 664px) {
     :root:is([data-layout=windows], [data-layout=desktop]) .render-view.active { height: 100%; }
     :root:is([data-layout=windows], [data-layout=desktop]) .workbench {
+      --wheel-width: 44px;
+      --wheel-ease: cubic-bezier(.65, 0, .35, 1);
       grid-template: 'wheel settings chart' minmax(0, 1fr) 'wheel settings actions' auto
-        / 32px minmax(0, 1fr) clamp(209px, 25vw, 334px);
+        / var(--wheel-width) minmax(0, 1fr) clamp(209px, 25vw, 334px);
       gap: 0 12px; padding-left: 0;
+      transition: grid-template-columns 340ms var(--wheel-ease);
+    }
+    :root:is([data-layout=windows], [data-layout=desktop]) .workbench.wheel-expanded {
+      --wheel-width: clamp(135px, 17vw, 182px);
     }
     :root:is([data-layout=windows], [data-layout=desktop]) .chart-panel { grid-area: chart; overflow: auto; align-self: stretch; }
     :root:is([data-layout=windows], [data-layout=desktop]) .render-actions { grid-area: actions; margin-top: 12px; }
     :root:is([data-layout=windows], [data-layout=desktop]) .settings-region { grid-area: settings; }
     :root:is([data-layout=windows], [data-layout=desktop]) .settings-scroll {
-      height: 100%; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+      height: 100%; min-height: 0; position: relative; overflow: auto; overscroll-behavior: contain; scrollbar-width: none;
+    }
+    :root:is([data-layout=windows], [data-layout=desktop]) .settings-scroll::-webkit-scrollbar { display: none; }
+    :root:is([data-layout=windows], [data-layout=desktop]) .workbench :is(.settings-region, .chart-panel) {
+      transform-origin: right center;
+      transition: transform 340ms var(--wheel-ease), filter 340ms var(--wheel-ease);
+    }
+    :root:is([data-layout=windows], [data-layout=desktop]) .workbench.wheel-expanded :is(.settings-region, .chart-panel) {
+      transform: translateX(3px) scale(.98); filter: brightness(.9) blur(.45px);
     }
     :root:is([data-layout=windows], [data-layout=desktop]) .settings-stack { display: block; padding: 0 4px 9px; }
     :root:is([data-layout=windows], [data-layout=desktop]) .settings-stack:last-child { min-height: 100%; }
     :root:is([data-layout=windows], [data-layout=desktop]) .option-group .field {
-      display: grid; grid-template-columns: minmax(105px, 155px) minmax(0, 280px); align-items: center;
+      display: grid; grid-template-columns: minmax(84px, 155px) minmax(0, 280px); align-items: center;
     }
     :root:is([data-layout=windows], [data-layout=desktop]) .option-group .field > small { grid-column: 2; }
     :root:is([data-layout=windows], [data-layout=desktop]) .category-nav {
-      grid-area: wheel; z-index: 2; position: relative; align-self: center; width: 32px; height: min(74%, 420px); margin: 0;
+      grid-area: wheel; z-index: 2; display: grid; min-height: 0;
     }
-    :root:is([data-layout=windows], [data-layout=desktop]) .category-nav::before {
-      content: ''; position: absolute; pointer-events: none; inset: 0 -2px 0 -100%;
-      border-radius: 0 100% 100% 0 / 0 50% 50% 0; border-right: 1px solid var(--stroke);
+    :root:is([data-layout=windows], [data-layout=desktop]) .category-nav .category-items { display: none; }
+    :root:is([data-layout=windows], [data-layout=desktop]) .category-nav .category-wheel { display: block; }
+    @media (max-height: 555px) {
+      .category-nav .category-wheel { --wheel-step: 12%; }
+      .category-nav .category-wheel__item { font-size: 12px; }
     }
-    :root:is([data-layout=windows], [data-layout=desktop]) .category-toggle {
-      display: grid; place-items: center; position: absolute; z-index: 2; left: 0; top: 50%; transform: translateY(-50%);
-      width: 32px; height: 44px; border: 1px solid var(--main-color); border-radius: 0 12px 12px 0;
-      color: var(--main-color); background: var(--chrome); font: inherit; font-size: 1rem; cursor: pointer;
-    }
-    :root:is([data-layout=windows], [data-layout=desktop]) .category-toggle svg { width: 16px; height: 16px; }
-    :root:is([data-layout=windows], [data-layout=desktop]) .category-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
-    :root:is([data-layout=windows], [data-layout=desktop]) .category-items {
-      position: absolute; inset: 50% auto auto 31px; transform: translateY(-50%); width: 144px;
-      display: grid; gap: 4px; padding: 6px; overflow: visible; border-radius: 14px;
-    }
-    :root:is([data-layout=windows], [data-layout=desktop]) .category-button { min-height: 33px; }
-    :root:is([data-layout=windows], [data-layout=desktop]) .category-nav.is-expanded .category-items {
-      background: var(--chrome); border: 1px solid var(--stroke); backdrop-filter: blur(18px);
-    }
-    :root:is([data-layout=windows], [data-layout=desktop]) .category-nav:not(.is-expanded) .category-items { visibility: hidden; }
-    :root:is([data-layout=windows], [data-layout=desktop]) .category-label {
-      display: block; position: absolute; inset: 15% auto 15% 0; width: 28px; pointer-events: none;
-    }
-    .category-label span {
-      position: absolute; top: var(--dot-top); left: var(--dot-left); width: 5px; height: 5px; border-radius: 50%;
-      background: var(--main-color); opacity: .4;
-    }
-    .category-label .active { width: 7px; height: 7px; opacity: 1; box-shadow: 0 0 10px var(--main-color); }
-    .category-nav.is-expanded .category-label { visibility: hidden; }
   }
   @media (max-width: 663px) { :root { --rail-width: 48px; } }
   :root:is([data-layout=android], [data-layout=mobile]) .app {
@@ -442,6 +440,7 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .api-bg, .category-button, .nav-item { transition: none; }
+    :root .workbench, :root .workbench :is(.settings-region, .chart-panel) { transition: none !important; }
   }
 .player-overlay{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.82);backdrop-filter:blur(18px)}
 .player-overlay[hidden]{display:none}
@@ -496,8 +495,11 @@
           </label>
         </section>
         <nav class="category-nav" id="categoryNav" aria-label="渲染参数分类">
-          <button type="button" class="category-toggle" id="categoryToggle" aria-label="展开参数分类" aria-expanded="false" aria-controls="categoryItems"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg></button>
-          <div class="category-label" id="categoryDots" aria-hidden="true"></div>
+          <div class="category-wheel" id="categoryWheel">
+            <div class="category-wheel__arc" aria-hidden="true"></div>
+            <button type="button" class="category-wheel__toggle" id="categoryToggle" aria-expanded="false" aria-controls="wheelEntries"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg></button>
+            <div class="category-wheel__entries" id="wheelEntries"></div>
+          </div>
           <div class="category-items" id="categoryItems">
             <button class="category-button" type="button" data-category="output" aria-controls="category-output" aria-current="location"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18v14H3z M17 11l-4-2.5v5z" /></svg><span>输出</span></button>
             <button class="category-button" type="button" data-category="audio" aria-controls="category-audio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l11-2v13 M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M20 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0" /></svg><span>音频</span></button>
@@ -731,7 +733,7 @@
         <div class="row"><span>资源目录</span><code id="svAssets" class="copyable">—</code></div>
         <div class="row"><span>连接</span><code id="svConn">—</code></div>
         <div class="actions">
-          <a class="btn ghost" href="/settings/token">修改访问令牌</a>
+          %%TOKEN_CHANGE_CONTROL%%
           <form method="post" action="/logout"><button class="btn ghost" type="submit">退出登录</button></form>
         </div>
       </div>
@@ -994,39 +996,126 @@ import { extractMainColor } from '/theme-color.js';
   navItems.forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
 
   const categoryNav = $('categoryNav');
+  const categoryWheel = $('categoryWheel');
   const categoryToggle = $('categoryToggle');
   const categoryItems = $('categoryItems');
+  const wheelEntries = $('wheelEntries');
   const settingsScroll = $('settingsScroll');
+  const workbench = $('form');
   const categoryButtons = Array.from(categoryItems.querySelectorAll('[data-category]'));
   const categoryPanels = categoryButtons.map(button => $(button.getAttribute('aria-controls')));
   const desktopLayout = ['windows', 'desktop'].includes(document.documentElement.dataset.layout);
   const wideViewport = matchMedia('(min-width: 664px)');
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const workbenchActive = () => desktopLayout && wideViewport.matches;
-  const dots = categoryPanels.map((_, index) => {
-    const dot = document.createElement('span');
-    const ratio = index / (categoryPanels.length - 1);
-    dot.style.setProperty('--dot-top', `${ratio * 100}%`);
-    dot.style.setProperty('--dot-left', `${12 + 15 * Math.sin(ratio * Math.PI)}px`);
-    $('categoryDots').append(dot);
-    return dot;
-  });
-  let activeCategory = -1;
+  const count = categoryPanels.length;
+  const wrapIndex = index => ((index % count) + count) % count;
+  let activeCategory = 0;
+  let cursor = 0;
+  let hoverWheel = false;
+  let focusWheel = false;
+  let pinnedWheel = false;
+  let dismissedWheel = false;
+  let expanded = false;
+  const slots = new Map();
+
+  function updateWheel() {
+    expanded = workbenchActive() && !dismissedWheel && (hoverWheel || focusWheel || pinnedWheel);
+    categoryWheel.classList.toggle('is-expanded', expanded);
+    workbench.classList.toggle('wheel-expanded', expanded);
+    categoryToggle.setAttribute('aria-expanded', String(expanded));
+    categoryToggle.setAttribute('aria-label', `${expanded ? '收起' : '展开'}参数轮盘 · ${categoryButtons[activeCategory].textContent.trim()}`);
+    if (!workbenchActive()) return;
+
+    const before = Math.floor((count - 1) / 2);
+    const after = count - before - 1;
+    // Keep one faded item at each end so reversing restores it in place.
+    for (const [position, slot] of slots) {
+      if (position >= cursor - before - 1 && position <= cursor + after + 1) continue;
+      slot.remove();
+      slots.delete(position);
+    }
+    for (let offset = after + 1; offset >= -before - 1; offset--) {
+      const position = cursor + offset;
+      let slot = slots.get(position);
+      if (!slot) {
+        slot = document.createElement('div');
+        slot.className = 'category-wheel__slot';
+        const dot = document.createElement('span');
+        dot.className = 'category-wheel__dot';
+        dot.setAttribute('aria-hidden', 'true');
+        const button = categoryButtons[wrapIndex(position)].cloneNode(true);
+        button.className = 'category-wheel__item glass fluent-glass';
+        button.removeAttribute('data-category');
+        button.dataset.wheelCategory = categoryButtons[wrapIndex(position)].dataset.category;
+        attachGlass(button);
+        slot.append(dot, button);
+        // Keep DOM order aligned with the visible arc for assistive technology.
+        const following = slots.get(position + 1);
+        wheelEntries.insertBefore(slot, following || null);
+        slots.set(position, slot);
+      }
+      const hidden = offset < -before || offset > after;
+      const curve = 1 - Math.cos(offset * Math.PI / 10);
+      slot.style.setProperty('--wheel-slot', String(offset));
+      slot.style.setProperty('--wheel-inset', `${44 * curve}px`);
+      slot.style.setProperty('--dot-inset', `${22 * curve}px`);
+      slot.style.setProperty('--wheel-seam', String(offset < 0 ? -before - 1 : after + .5));
+      slot.classList.toggle('is-hidden', hidden);
+      slot.classList.toggle('is-current', offset === 0);
+      const button = slot.lastElementChild;
+      button.inert = !expanded || hidden;
+      button.tabIndex = offset === 0 ? 0 : -1;
+      if (offset === 0) button.setAttribute('aria-current', 'location');
+      else button.removeAttribute('aria-current');
+    }
+  }
+
   function markCategory(index) {
-    if (index === activeCategory) return;
+    const delta = wrapIndex(index - activeCategory);
+    cursor += delta > count / 2 ? delta - count : delta;
     activeCategory = index;
     categoryPanels.forEach((panel, i) => {
       const active = i === index;
       panel.classList.toggle('active', active);
-      dots[i].classList.toggle('active', active);
       if (active) categoryButtons[i].setAttribute('aria-current', 'location');
       else categoryButtons[i].removeAttribute('aria-current');
     });
+    updateWheel();
   }
-  function selectCategory(index) {
+
+  const maxScroll = () => settingsScroll.scrollHeight - settingsScroll.clientHeight;
+  const atEdge = direction => direction > 0 ? settingsScroll.scrollTop >= maxScroll() - 2 : settingsScroll.scrollTop <= 2;
+  let lastTop = 0;
+  let scrollAnimation;
+  function cancelCategoryScroll() {
+    if (scrollAnimation !== undefined) cancelAnimationFrame(scrollAnimation);
+    scrollAnimation = undefined;
+  }
+  function setScrollTop(top) {
+    settingsScroll.scrollTop = top;
+    lastTop = settingsScroll.scrollTop;
+  }
+  function selectCategory(index, animate = true) {
+    const old = activeCategory;
+    cancelCategoryScroll();
     markCategory(index);
     if (workbenchActive()) {
-      const top = settingsScroll.getBoundingClientRect().top;
-      settingsScroll.scrollTop += categoryPanels[index].getBoundingClientRect().top - top;
+      const start = settingsScroll.scrollTop;
+      const end = Math.min(maxScroll(), categoryPanels[index].offsetTop);
+      const wraps = Math.abs(index - old) === count - 1;
+      if (!animate || wraps || reducedMotion.matches || Math.abs(start - end) <= 1) {
+        setScrollTop(end);
+        return;
+      }
+      const started = performance.now();
+      const frame = now => {
+        const t = Math.min(1, (now - started) / 330);
+        const eased = t < .5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2;
+        setScrollTop(start + (end - start) * eased);
+        scrollAnimation = t < 1 ? requestAnimationFrame(frame) : undefined;
+      };
+      scrollAnimation = requestAnimationFrame(frame);
     } else {
       const button = categoryButtons[index];
       const bounds = categoryItems.getBoundingClientRect();
@@ -1035,56 +1124,156 @@ import { extractMainColor } from '/theme-color.js';
       else if (rect.right > bounds.right) categoryItems.scrollLeft += rect.right - bounds.right + 4;
     }
   }
-  function setWheelExpanded(expanded) {
-    categoryNav.classList.toggle('is-expanded', expanded);
-    categoryToggle.setAttribute('aria-expanded', String(expanded));
-    categoryToggle.setAttribute('aria-label', expanded ? '收起参数分类' : '展开参数分类');
+
+  function hideWheel() {
+    pinnedWheel = false;
+    focusWheel = false;
+    dismissedWheel = true;
+    updateWheel();
   }
-  categoryToggle.addEventListener('click', () => setWheelExpanded(!categoryNav.classList.contains('is-expanded')));
-  categoryButtons.forEach((button, index) => {
-    button.addEventListener('click', () => selectCategory(index));
+  categoryWheel.addEventListener('pointerenter', event => {
+    if (event.pointerType === 'touch') return;
+    hoverWheel = true;
+    dismissedWheel = false;
+    updateWheel();
   });
+  categoryWheel.addEventListener('pointerleave', () => {
+    hoverWheel = false;
+    updateWheel();
+  });
+  categoryWheel.addEventListener('focusin', event => {
+    focusWheel = event.target.matches(':focus-visible');
+    if (focusWheel && !categoryWheel.contains(event.relatedTarget)) dismissedWheel = false;
+    updateWheel();
+  });
+  categoryWheel.addEventListener('focusout', event => {
+    if (categoryWheel.contains(event.relatedTarget)) return;
+    focusWheel = false;
+    updateWheel();
+  });
+  categoryToggle.addEventListener('click', () => {
+    if (pinnedWheel) hideWheel();
+    else {
+      pinnedWheel = true;
+      dismissedWheel = false;
+      updateWheel();
+    }
+  });
+  wheelEntries.addEventListener('click', event => {
+    const button = event.target.closest('[data-wheel-category]');
+    if (!button) return;
+    const index = categoryButtons.findIndex(source => source.dataset.category === button.dataset.wheelCategory);
+    if (pinnedWheel && !hoverWheel && !focusWheel) {
+      categoryToggle.focus({ preventScroll: true });
+      hideWheel();
+    }
+    selectCategory(index);
+  });
+  categoryButtons.forEach((button, index) => button.addEventListener('click', () => selectCategory(index)));
   document.addEventListener('pointerdown', event => {
-    if (!categoryNav.contains(event.target)) setWheelExpanded(false);
+    if (expanded && !categoryWheel.contains(event.target)) hideWheel();
   });
   categoryNav.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && workbenchActive()) {
-      setWheelExpanded(false);
-      categoryToggle.focus();
+    const desktop = workbenchActive();
+    if (event.key === 'Escape' && desktop && expanded) {
+      event.preventDefault();
+      categoryToggle.focus({ preventScroll: true });
+      hideWheel();
       return;
     }
-    const keys = workbenchActive() ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
+    const keys = desktop ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
     const direction = keys.indexOf(event.key);
-    if (direction === -1) return;
+    const endpoints = desktop && (event.key === 'Home' || event.key === 'End');
+    if (direction === -1 && !endpoints) return;
     event.preventDefault();
-    const index = (activeCategory + (direction ? 1 : -1) + categoryPanels.length) % categoryPanels.length;
+    const index = endpoints ? (event.key === 'Home' ? 0 : count - 1) : wrapIndex(activeCategory + (direction ? 1 : -1));
+    if (desktop) {
+      focusWheel = true;
+      dismissedWheel = false;
+    }
     selectCategory(index);
-    if (categoryNav.classList.contains('is-expanded') || !workbenchActive()) categoryButtons[index].focus({ preventScroll: true });
+    const nextButton = desktop ? slots.get(cursor)?.lastElementChild : categoryButtons[index];
+    nextButton?.focus({ preventScroll: true });
   });
-  let wheelTravel = 0;
-  let lastWheel = -Infinity;
-  categoryNav.addEventListener('wheel', event => {
-    if (!workbenchActive() || event.ctrlKey) return;
+
+  const wheelDelta = event => {
+    if (event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY)) return 0;
+    return event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? settingsScroll.clientHeight : 1);
+  };
+  function accumulateWheel(threshold, onStep) {
+    let travel = 0;
+    let lastTime = -Infinity;
+    return (delta, event) => {
+      if (!delta || event.timeStamp - lastTime > 160 || Math.sign(delta) !== Math.sign(travel)) travel = 0;
+      lastTime = event.timeStamp;
+      travel += delta;
+      if (Math.abs(travel) < threshold) return;
+      travel = 0;
+      onStep(Math.sign(delta), event);
+    };
+  }
+  const stepWheel = accumulateWheel(72, direction => selectCategory(wrapIndex(activeCategory + direction)));
+  categoryWheel.addEventListener('wheel', event => {
+    const delta = wheelDelta(event);
+    if (!workbenchActive() || !delta) return;
     event.preventDefault();
-    const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? settingsScroll.clientHeight : 1);
-    if (event.timeStamp - lastWheel > 160 || Math.sign(delta) !== Math.sign(wheelTravel)) wheelTravel = 0;
-    lastWheel = event.timeStamp;
-    wheelTravel += delta;
-    if (Math.abs(wheelTravel) < 72) return;
-    const index = (activeCategory + Math.sign(wheelTravel) + categoryPanels.length) % categoryPanels.length;
-    wheelTravel = 0;
-    selectCategory(index);
+    stepWheel(delta, event);
+  }, { passive: false });
+  let wrapDirection = 0;
+  let wrapTime = -Infinity;
+  function wrapSettings(direction) {
+    cancelCategoryScroll();
+    setScrollTop(direction > 0 ? 0 : maxScroll());
+    markCategory(direction > 0 ? 0 : count - 1);
+  }
+  const stepEdge = accumulateWheel(64, (direction, event) => {
+    event.preventDefault();
+    wrapSettings(direction);
+    wrapDirection = direction;
+    wrapTime = event.timeStamp;
+  });
+  settingsScroll.addEventListener('wheel', event => {
+    const delta = wheelDelta(event);
+    if (!workbenchActive() || !delta || event.target.closest('select')) return;
+    cancelCategoryScroll();
+    const direction = Math.sign(delta);
+    if (direction === wrapDirection && event.timeStamp - wrapTime < 180) {
+      event.preventDefault();
+      return;
+    }
+    stepEdge(atEdge(direction) ? delta : 0, event);
   }, { passive: false });
   settingsScroll.addEventListener('scroll', () => {
     if (!workbenchActive() || visibleView !== 'render') return;
-    const top = settingsScroll.getBoundingClientRect().top;
-    const next = categoryPanels.findLastIndex(panel => panel.getBoundingClientRect().top <= top + 34);
-    markCategory(Math.max(0, next));
+    const top = settingsScroll.scrollTop;
+    const direction = Math.sign(top - lastTop);
+    lastTop = top;
+    if (!direction || scrollAnimation !== undefined) return;
+    const guide = top + Math.min(115, settingsScroll.clientHeight * .24);
+    let next = activeCategory;
+    if (atEdge(-1)) next = 0;
+    else if (atEdge(1)) next = count - 1;
+    else if (direction > 0) {
+      while (next + 1 < count && categoryPanels[next + 1].offsetTop <= guide - 20) next++;
+    } else {
+      while (next > 0 && categoryPanels[next].offsetTop > guide + 20) next--;
+    }
+    if (next !== activeCategory) markCategory(next);
   }, { passive: true });
+  settingsScroll.addEventListener('keydown', event => {
+    if (!workbenchActive() || event.target !== settingsScroll || event.altKey || event.ctrlKey || event.metaKey) return;
+    const direction = ({ ArrowDown: 1, PageDown: 1, ArrowUp: -1, PageUp: -1 })[event.key];
+    if (!direction) return;
+    cancelCategoryScroll();
+    if (!atEdge(direction)) return;
+    event.preventDefault();
+    wrapSettings(direction);
+  });
   wideViewport.addEventListener('change', () => {
-    setWheelExpanded(false);
+    hoverWheel = false;
+    hideWheel();
     settingsScroll.tabIndex = workbenchActive() ? 0 : -1;
-    if (visibleView === 'render') selectCategory(activeCategory);
+    if (visibleView === 'render') selectCategory(activeCategory, false);
   });
   settingsScroll.tabIndex = workbenchActive() ? 0 : -1;
   markCategory(0);
@@ -1234,7 +1423,7 @@ import { extractMainColor } from '/theme-color.js';
     reportingInvalidControl = true;
     queueMicrotask(() => { reportingInvalidControl = false; });
     const panel = event.target.closest('[data-settings]');
-    if (panel) selectCategory(categoryPanels.indexOf(panel));
+    if (panel) selectCategory(categoryPanels.indexOf(panel), false);
     formHint.textContent = '请检查标记的渲染参数。';
   }, true);
 
