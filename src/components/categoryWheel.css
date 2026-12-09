@@ -1,35 +1,80 @@
+/* Shared by the native workbench and the embedded WebUI. Animate the angle,
+   not X/Y independently, so items follow the circle even between slots. */
+@property --wheel-angle {
+  syntax: '<angle>';
+  inherits: true;
+  initial-value: 0deg;
+}
+@property --wheel-crown {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 39px;
+}
+@property --wheel-focus-label-width {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 66px;
+}
+
 .category-wheel {
   --wheel-ease: cubic-bezier(.65, 0, .35, 1);
   --wheel-duration: 340ms;
-  --wheel-step: 10%;
+  --wheel-crown: 39px;
+  --wheel-radius: min(246px, 70cqh);
+  --wheel-center-x: calc(var(--wheel-crown) - var(--wheel-radius));
+  --wheel-icon-size: clamp(13px, 5.9cqh, 20px);
+  --wheel-label-height: clamp(16px, 7.2cqh, 32px);
+  --wheel-label-half: calc(var(--wheel-label-height) * .5);
+  --wheel-label-gap: 9px;
+  --wheel-lens-radius: calc(var(--wheel-radius) + var(--wheel-label-gap) + var(--wheel-focus-label-width, 66px));
   position: relative;
   block-size: min(100%, 470px);
   align-self: center;
+  container-type: size;
   z-index: 1;
-  isolation: isolate;
+  transition: --wheel-crown var(--wheel-duration) var(--wheel-ease),
+    --wheel-focus-label-width var(--wheel-duration) var(--wheel-ease);
 }
-.category-wheel__arc {
+.category-wheel.is-expanded { --wheel-crown: 100px; }
+
+.category-wheel__arc, .category-wheel__blur {
   position: absolute;
-  inset: 3% auto 3% -94px;
-  inline-size: 132px;
-  border: 1px solid rgba(var(--main-color-rgb), .27);
-  border-radius: 50%;
-  background: rgba(var(--bg-color-rgb), .17);
-  box-shadow: 0 0 22px rgba(var(--bg-color-rgb), .08);
-  transform-origin: left center;
-  transition: transform var(--wheel-duration) var(--wheel-ease), background var(--wheel-duration) var(--wheel-ease);
+  inset-block-start: 50%;
+  transform: translateY(-50%);
   pointer-events: none;
 }
-.is-expanded .category-wheel__arc {
-  transform: scaleX(1.62);
-  background: rgba(var(--bg-color-rgb), .24);
+.category-wheel__arc {
+  z-index: 1;
+  inset-inline-start: calc(var(--wheel-center-x) - var(--wheel-radius));
+  inline-size: calc(var(--wheel-radius) * 2);
+  block-size: calc(var(--wheel-radius) * 2);
+  border: 1px solid rgba(var(--main-color-rgb), .32);
+  border-radius: 50%;
+  background: rgba(var(--bg-color-rgb), .15);
 }
+/* Concentric with the wheel. The mask mixes the filtered backdrop with
+   progressively more of the original; its right edge is the center pill's. */
+.category-wheel__blur {
+  z-index: 0;
+  inset-inline-start: var(--wheel-center-x);
+  inline-size: var(--wheel-lens-radius);
+  block-size: calc(var(--wheel-lens-radius) * 2);
+  opacity: 0;
+  background: rgba(var(--bg-color-rgb), .24);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  mask-image: radial-gradient(circle var(--wheel-lens-radius) at left center,
+    #000 var(--wheel-radius), rgba(0, 0, 0, .55) 88%, transparent 100%);
+  transition: opacity var(--wheel-duration) var(--wheel-ease);
+}
+.is-expanded .category-wheel__blur { opacity: 1; }
+
 .category-wheel__toggle {
   position: absolute;
-  z-index: 2;
+  z-index: 3;
   inset: 50% auto auto 0;
-  inline-size: 32px;
-  block-size: 44px;
+  inline-size: 29px;
+  block-size: 42px;
   transform: translateY(-50%);
   display: grid;
   place-items: center;
@@ -39,89 +84,118 @@
   touch-action: manipulation;
 }
 .category-wheel__toggle:hover { background: rgba(var(--main-color-rgb), .08); }
-.category-wheel__entries { position: absolute; inset: 0; pointer-events: none; }
+.category-wheel__toggle:focus-visible { outline: 2px solid var(--main-color); outline-offset: -2px; }
+.category-wheel__entries { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 .category-wheel__slot {
+  --wheel-step: 6deg;
+  --wheel-angle: calc(var(--wheel-slot) * var(--wheel-step));
+  --wheel-cos: cos(var(--wheel-angle));
+  --wheel-sin: sin(var(--wheel-angle));
+  --wheel-icon-radius: calc(var(--wheel-radius) - var(--wheel-icon-size) * .76);
+  --wheel-icon-x: calc(var(--wheel-center-x) + var(--wheel-icon-radius) * var(--wheel-cos));
+  --wheel-icon-y: calc(var(--wheel-icon-radius) * var(--wheel-sin));
+  /* The left cap of each horizontal pill is a semicircle. Its center lies on
+     R + gap + cap radius, making its nearest point exactly gap from the wheel. */
+  --wheel-cap-radius: calc(var(--wheel-radius) + var(--wheel-label-gap) + var(--wheel-label-half));
+  --wheel-label-x: calc(var(--wheel-center-x) + var(--wheel-cap-radius) * var(--wheel-cos) - var(--wheel-label-half));
+  --wheel-label-y: calc(var(--wheel-cap-radius) * var(--wheel-sin));
   position: absolute;
-  display: grid;
-  align-items: center;
-  inset: calc(50% + var(--wheel-slot) * var(--wheel-step)) 0 auto 0;
-  transform: translateY(-50%);
-  block-size: min(9.7%, 42px);
-  transition:
-    top var(--wheel-duration) var(--wheel-ease),
-    opacity var(--wheel-duration) var(--wheel-ease),
-    filter var(--wheel-duration) var(--wheel-ease);
+  inset: 0;
+  transition: --wheel-angle var(--wheel-duration) var(--wheel-ease),
+    opacity var(--wheel-duration) var(--wheel-ease), filter var(--wheel-duration) var(--wheel-ease);
 }
+.is-expanded .category-wheel__slot { --wheel-step: 10deg; }
 .category-wheel__dot {
   position: absolute;
-  inset-inline-start: calc(33px - var(--dot-inset));
+  inset-inline-start: calc(var(--wheel-center-x) + var(--wheel-radius) * var(--wheel-cos));
+  inset-block-start: calc(50% + var(--wheel-radius) * var(--wheel-sin));
+  transform: translate(-50%, -50%);
   border-radius: 50%;
   inline-size: 5px;
   block-size: 5px;
-  background: rgba(var(--main-color-rgb), .49);
-  transform: translateX(-50%);
-  transition:
-    opacity var(--wheel-duration) var(--wheel-ease),
-    left var(--wheel-duration) var(--wheel-ease),
-    transform var(--wheel-duration) var(--wheel-ease),
-    background var(--wheel-duration) var(--wheel-ease);
+  background: rgba(var(--main-color-rgb), .55);
+  transition: opacity var(--wheel-duration) var(--wheel-ease), transform var(--wheel-duration) var(--wheel-ease);
 }
 .is-current .category-wheel__dot {
-  transform: translateX(-50%) scale(1.65);
+  transform: translate(-50%, -50%) scale(1.6);
   background: var(--main-color);
 }
 .is-expanded .category-wheel__dot { opacity: 0; }
 .category-wheel__item {
-  justify-self: start;
+  position: absolute;
+  inset-inline-start: var(--wheel-label-x);
+  inset-block-start: calc(50% + var(--wheel-label-y));
+  transform: translateY(-50%);
   display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 9px;
-  min-block-size: 100%;
-  max-inline-size: calc(100% - 37px + var(--wheel-inset));
-  margin-inline-start: calc(36px - var(--wheel-inset));
-  opacity: 0;
-  transform: translateX(-20px) scale(.87);
-  transform-origin: left center;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: rgba(var(--main-color-rgb), .85);
   font-family: inherit;
-  font-size: 13px;
+  font-size: clamp(10px, 3.8cqh, 13px);
   font-weight: 600;
-  line-height: 1.15;
-  text-align: start;
+  line-height: 1;
   cursor: pointer;
   touch-action: manipulation;
-  transition:
-    transform var(--wheel-duration) var(--wheel-ease),
-    margin-inline-start var(--wheel-duration) var(--wheel-ease),
-    opacity var(--wheel-duration) var(--wheel-ease),
-    background var(--wheel-duration) var(--wheel-ease),
-    border-color var(--wheel-duration) var(--wheel-ease),
-    box-shadow var(--wheel-duration) var(--wheel-ease) !important;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--wheel-duration) var(--wheel-ease);
 }
-.category-wheel__item span { min-width: 0; overflow-wrap: anywhere; }
-.category-wheel__item .v-icon { flex: none; }
+.category-wheel__item::before {
+  /* Keep the icon-to-pill gap traversable without covering the settings column. */
+  content: '';
+  position: absolute;
+  inset: 0 100% 0 calc(var(--wheel-icon-x) - var(--wheel-label-x));
+}
+.category-wheel__icon {
+  position: absolute;
+  inset-inline-start: calc(var(--wheel-icon-x) - var(--wheel-label-x));
+  inset-block-start: calc(50% + var(--wheel-icon-y) - var(--wheel-label-y));
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  inline-size: var(--wheel-icon-size);
+  block-size: var(--wheel-icon-size);
+}
+.category-wheel__icon :is(svg, .v-icon) {
+  font-size: var(--wheel-icon-size);
+  inline-size: var(--wheel-icon-size);
+  block-size: var(--wheel-icon-size);
+}
+.category-wheel__item .category-wheel__label {
+  box-sizing: border-box;
+  display: block;
+  line-height: calc(var(--wheel-label-height) - 2px);
+  block-size: var(--wheel-label-height);
+  min-inline-size: 66px;
+  max-inline-size: 200px;
+  padding-inline: 11px;
+  border-radius: var(--wheel-label-half);
+  border: 1px solid rgba(var(--main-color-rgb), .14);
+  background: rgba(var(--bg-color-rgb), .48);
+  white-space: nowrap;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .is-expanded .category-wheel__item {
-  opacity: .88;
-  transform: none;
+  opacity: 1;
   pointer-events: auto;
 }
-.is-expanded .category-wheel__item:is(:hover, :focus-visible),
-.is-expanded .is-current .category-wheel__item {
-  opacity: 1;
-  color: var(--main-color);
-  background: rgba(var(--main-color-rgb), .12);
-  border-color: rgba(var(--main-color-rgb), .26);
+.is-current .category-wheel__item, .category-wheel__item:is(:hover, :focus-visible) { color: var(--main-color); }
+.is-current .category-wheel__label, .category-wheel__item:is(:hover, :focus-visible) .category-wheel__label {
+  background: rgba(var(--main-color-rgb), .21);
+  border-color: rgba(var(--main-color-rgb), .44);
 }
-.category-wheel button:focus-visible { outline: 2px solid var(--main-color); outline-offset: -2px; }
+.category-wheel__item:focus-visible { outline: none; }
+.category-wheel__item:focus-visible .category-wheel__label { outline: 2px solid var(--main-color); outline-offset: -2px; }
 .category-wheel__slot.is-hidden,
 .wheel-slot-enter-from,
-.wheel-slot-leave-to {
-  top: calc(50% + var(--wheel-seam) * var(--wheel-step));
-  opacity: 0;
-  filter: blur(5px);
-}
+.wheel-slot-leave-to { opacity: 0; filter: blur(5px); }
+.category-wheel__slot.is-hidden .category-wheel__item,
 .wheel-slot-leave-active .category-wheel__item { pointer-events: none; }
 @media (prefers-reduced-motion: reduce) {
-  .category-wheel__arc, .category-wheel__slot, .category-wheel__dot, .category-wheel__item { transition: none !important; }
+  .category-wheel, .category-wheel__blur, .category-wheel__slot, .category-wheel__dot, .category-wheel__item {
+    transition: none;
+  }
 }

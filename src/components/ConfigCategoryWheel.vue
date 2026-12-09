@@ -46,15 +46,9 @@ const entries = computed(() => {
     const offset = index - before - 1;
     const position = cursor.value + offset;
     const category = props.categories[cyclicIndex(position, count)];
-    const curve = 1 - Math.cos(offset * Math.PI / 10);
     return {
       category, position, offset, hidden: offset < -before || offset > after,
-      style: {
-        '--wheel-slot': offset,
-        '--wheel-inset': `${44 * curve}px`,
-        '--dot-inset': `${22 * curve}px`,
-        '--wheel-seam': offset < 0 ? -before - 1 : after + .5,
-      },
+      style: { '--wheel-slot': offset },
     };
   });
 });
@@ -152,8 +146,26 @@ function hideLeavingSlot(element: Element) {
   element.setAttribute('inert', '');
 }
 
-onMounted(() => document.addEventListener('pointerdown', onOutsidePointer, true));
+let labelObserver: ResizeObserver | undefined;
+function observeCurrentLabel() {
+  labelObserver?.disconnect();
+  const label = wheel.value?.querySelector<HTMLElement>('[aria-current="location"] .category-wheel__label');
+  if (!label || !labelObserver) return;
+  const width = label.getBoundingClientRect().width;
+  if (width > 0) wheel.value?.style.setProperty('--wheel-focus-label-width', `${width}px`);
+  labelObserver.observe(label, { box: 'border-box' });
+}
+watch(selectedIndex, observeCurrentLabel, { flush: 'post' });
+onMounted(() => {
+  document.addEventListener('pointerdown', onOutsidePointer, true);
+  labelObserver = new ResizeObserver(([entry]) => {
+    const width = (entry.target as HTMLElement).getBoundingClientRect().width;
+    if (width > 0) wheel.value?.style.setProperty('--wheel-focus-label-width', `${width}px`);
+  });
+  observeCurrentLabel();
+});
 onUnmounted(() => {
+  labelObserver?.disconnect();
   document.removeEventListener('pointerdown', onOutsidePointer, true);
   if (expanded.value) emit('expanded', false);
 });
@@ -163,6 +175,7 @@ onUnmounted(() => {
   <nav ref="wheel" class="category-wheel" :class="{ 'is-expanded': expanded }" :aria-label="label"
     @pointerenter="onPointerEnter" @pointerleave="hovered = false"
     @focusin="onFocusIn" @focusout="onFocusOut" @keydown="onKeydown" @wheel="onWheel">
+    <div class="category-wheel__blur" aria-hidden="true" />
     <div class="category-wheel__arc" aria-hidden="true" />
     <button ref="toggle" type="button" class="category-wheel__toggle"
       :aria-label="`${expanded ? collapseLabel : expandLabel} · ${selectedLabel}`"
@@ -174,12 +187,12 @@ onUnmounted(() => {
       <div v-for="entry in entries" :key="entry.position" class="category-wheel__slot"
         :class="{ 'is-current': entry.offset === 0, 'is-hidden': entry.hidden }" :style="entry.style">
         <span class="category-wheel__dot" aria-hidden="true" />
-        <button type="button" class="category-wheel__item glass fluent-glass" v-glass
+        <button type="button" class="category-wheel__item"
           :inert="!expanded || entry.hidden" :tabindex="entry.offset === 0 ? 0 : -1"
           :aria-current="entry.offset === 0 ? 'location' : undefined" :aria-controls="controls"
           @click="choose(entry.category.key)">
-          <v-icon :icon="entry.category.icon" size="19" aria-hidden="true" />
-          <span>{{ entry.category.label }}</span>
+          <span class="category-wheel__icon" aria-hidden="true"><v-icon :icon="entry.category.icon" /></span>
+          <span class="category-wheel__label glass fluent-glass" v-glass>{{ entry.category.label }}</span>
         </button>
       </div>
     </TransitionGroup>

@@ -9,7 +9,7 @@
   transition: grid-template-columns 340ms var(--workbench-ease);
 }
 .config-workbench-body.is-wheel-expanded {
-  --wheel-width: clamp(145px, 37%, 182px);
+  --wheel-width: 96px;
 }
 .workbench-wheel-entry {
   display: grid;
@@ -52,7 +52,7 @@
 }
 .config-workbench-body.is-wheel-expanded .settings-scroll {
   transform: translateX(3px) scale(.978);
-  filter: brightness(.88) blur(.45px);
+  filter: brightness(.92);
 }
 .config-workbench-body .settings-stack + .settings-stack { margin-block-start: 18px; }
 .workbench-category-title {

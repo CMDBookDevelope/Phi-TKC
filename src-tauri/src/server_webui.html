@@ -340,7 +340,6 @@
 
   /* In Android and narrow desktop windows the same category buttons are chips. */
   .category-nav { min-width: 0; margin: 0 0 10px; }
-  .category-toggle, .category-label { display: none; }
   .category-items {
     display: flex; overflow: auto; gap: 7px; padding: 4px;
     scroll-padding-inline: 4px; scrollbar-width: thin;
@@ -360,9 +359,8 @@
   .category-wheel__toggle {
     color: var(--main-color); border: 1px solid var(--stroke); background: var(--chrome);
   }
-  .category-wheel__toggle svg, .category-wheel__item svg { width: 17px; height: 17px; flex: none; }
+  .category-wheel__toggle svg { width: 17px; height: 17px; }
   .category-wheel__toggle[aria-expanded=true] svg { transform: rotate(180deg); }
-  .category-wheel__slot.is-hidden .category-wheel__item { pointer-events: none; }
 
   @media (min-width: 664px) {
     :root:is([data-layout=windows], [data-layout=desktop]) .render-view.active { height: 100%; }
@@ -375,7 +373,7 @@
       transition: grid-template-columns 340ms var(--wheel-ease);
     }
     :root:is([data-layout=windows], [data-layout=desktop]) .workbench.wheel-expanded {
-      --wheel-width: clamp(135px, 17vw, 182px);
+      --wheel-width: 96px;
     }
     :root:is([data-layout=windows], [data-layout=desktop]) .chart-panel { grid-area: chart; overflow: auto; align-self: stretch; }
     :root:is([data-layout=windows], [data-layout=desktop]) .render-actions { grid-area: actions; margin-top: 12px; }
@@ -389,7 +387,7 @@
       transition: transform 340ms var(--wheel-ease), filter 340ms var(--wheel-ease);
     }
     :root:is([data-layout=windows], [data-layout=desktop]) .workbench.wheel-expanded :is(.settings-region, .chart-panel) {
-      transform: translateX(3px) scale(.98); filter: brightness(.9) blur(.45px);
+      transform: translateX(3px) scale(.98); filter: brightness(.9);
     }
     :root:is([data-layout=windows], [data-layout=desktop]) .settings-stack { display: block; padding: 0 4px 9px; }
     :root:is([data-layout=windows], [data-layout=desktop]) .settings-stack:last-child { min-height: 100%; }
@@ -402,10 +400,6 @@
     }
     :root:is([data-layout=windows], [data-layout=desktop]) .category-nav .category-items { display: none; }
     :root:is([data-layout=windows], [data-layout=desktop]) .category-nav .category-wheel { display: block; }
-    @media (max-height: 555px) {
-      .category-nav .category-wheel { --wheel-step: 12%; }
-      .category-nav .category-wheel__item { font-size: 12px; }
-    }
   }
   @media (max-width: 663px) { :root { --rail-width: 48px; } }
   :root:is([data-layout=android], [data-layout=mobile]) .app {
@@ -496,6 +490,7 @@
         </section>
         <nav class="category-nav" id="categoryNav" aria-label="渲染参数分类">
           <div class="category-wheel" id="categoryWheel">
+            <div class="category-wheel__blur" aria-hidden="true"></div>
             <div class="category-wheel__arc" aria-hidden="true"></div>
             <button type="button" class="category-wheel__toggle" id="categoryToggle" aria-expanded="false" aria-controls="wheelEntries"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg></button>
             <div class="category-wheel__entries" id="wheelEntries"></div>
@@ -1018,6 +1013,12 @@ import { extractMainColor } from '/theme-color.js';
   let dismissedWheel = false;
   let expanded = false;
   const slots = new Map();
+  let observedWheelLabel;
+  function setWheelLabelWidth(label) {
+    const width = label.getBoundingClientRect().width;
+    if (width > 0) categoryWheel.style.setProperty('--wheel-focus-label-width', `${width}px`);
+  }
+  const wheelLabelObserver = new ResizeObserver(([entry]) => setWheelLabelWidth(entry.target));
 
   function updateWheel() {
     expanded = workbenchActive() && !dismissedWheel && (hoverWheel || focusWheel || pinnedWheel);
@@ -1045,10 +1046,17 @@ import { extractMainColor } from '/theme-color.js';
         dot.className = 'category-wheel__dot';
         dot.setAttribute('aria-hidden', 'true');
         const button = categoryButtons[wrapIndex(position)].cloneNode(true);
-        button.className = 'category-wheel__item glass fluent-glass';
+        button.className = 'category-wheel__item';
         button.removeAttribute('data-category');
         button.dataset.wheelCategory = categoryButtons[wrapIndex(position)].dataset.category;
-        attachGlass(button);
+        const icon = document.createElement('span');
+        icon.className = 'category-wheel__icon';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.append(button.firstElementChild);
+        const label = button.firstElementChild;
+        label.className = 'category-wheel__label glass fluent-glass';
+        button.prepend(icon);
+        attachGlass(label);
         slot.append(dot, button);
         // Keep DOM order aligned with the visible arc for assistive technology.
         const following = slots.get(position + 1);
@@ -1056,11 +1064,7 @@ import { extractMainColor } from '/theme-color.js';
         slots.set(position, slot);
       }
       const hidden = offset < -before || offset > after;
-      const curve = 1 - Math.cos(offset * Math.PI / 10);
       slot.style.setProperty('--wheel-slot', String(offset));
-      slot.style.setProperty('--wheel-inset', `${44 * curve}px`);
-      slot.style.setProperty('--dot-inset', `${22 * curve}px`);
-      slot.style.setProperty('--wheel-seam', String(offset < 0 ? -before - 1 : after + .5));
       slot.classList.toggle('is-hidden', hidden);
       slot.classList.toggle('is-current', offset === 0);
       const button = slot.lastElementChild;
@@ -1068,6 +1072,13 @@ import { extractMainColor } from '/theme-color.js';
       button.tabIndex = offset === 0 ? 0 : -1;
       if (offset === 0) button.setAttribute('aria-current', 'location');
       else button.removeAttribute('aria-current');
+    }
+    const label = slots.get(cursor).querySelector('.category-wheel__label');
+    if (label !== observedWheelLabel) {
+      observedWheelLabel = label;
+      wheelLabelObserver.disconnect();
+      setWheelLabelWidth(label);
+      wheelLabelObserver.observe(label, { box: 'border-box' });
     }
   }
 
