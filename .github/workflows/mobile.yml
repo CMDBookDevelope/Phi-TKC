@@ -304,6 +304,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Resolve version and tag
         id: meta
@@ -344,6 +346,18 @@ jobs:
           RELEASE_VERSION: ${{ steps.meta.outputs.version }}
         run: python3 scripts/stage-release-assets.py mobile "$RELEASE_VERSION" release-input release-assets
 
+      - name: Generate release description
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          python3 scripts/generate-release-description.py \
+            --version "$RELEASE_VERSION" --tag "$RELEASE_TAG" \
+            --sha "$GITHUB_SHA" --output release-description.md
+
       - name: Create or update release
         uses: softprops/action-gh-release@v2
         with:
@@ -353,28 +367,6 @@ jobs:
           draft: false
           prerelease: false
           generate_release_notes: false
-          body: |
-            Phi-TKC is a Vuetify + Tauri front-end for the Phi chart renderer, rebuilt
-            around a Vulkan pipeline with a glass-inspired interface.
-
-            Published from `main` at commit `${{ github.sha }}` (version `v${{ steps.meta.outputs.version }}`).
-
-            ## Downloads
-
-            - **Linux (x86_64)** — `.deb`, `.AppImage`, or a portable `.tar.gz` with renderer assets. The AppImage needs FUSE 2, or run it with `--appimage-extract-and-run`.
-            - **Windows (x86_64)** — NSIS installer or portable `.zip` / `.7z`, including renderer assets and WebView2Loader.dll. The GUI requires the WebView2 Runtime.
-            - **macOS (Apple Silicon)** — `.dmg`, macOS 11 or newer; unsigned, so right-click → Open the first time.
-            - **Android (arm64-v8a)** — `.apk`, signed with a persistent release key. Updates from v1.3.8 onward install over the existing app; older releases need one reinstall because they used temporary signing keys.
-            - **Android ProRes source** — included inside the APK at `assets/licenses/android-prores-source.tar.xz`. No separate download is needed.
-            - **iOS / iPadOS** — unsigned `.ipa`; re-sign it with your own Apple team before sideloading.
-
-            ## Notes
-
-            Rendering is headless: the CLI (`Phi-TKC -i chart.pez -o out.mp4`) and the
-            bundled HTTP/WebSocket server never open a window, while the GUI drives the
-            same Vulkan pipeline for previews.
-
-            CLI, server and preview terminal output shares the colored logger, including
-            startup errors and per-job render diagnostics.
+          body_path: release-description.md
           fail_on_unmatched_files: true
           files: release-assets/*

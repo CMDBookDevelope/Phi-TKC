@@ -8,7 +8,7 @@ const SAMPLE_COUNTS: [u32; 7] = [1, 2, 4, 8, 16, 32, 64];
 #[derive(Serialize)]
 pub struct MsaaSupport {
     device: String,
-    counts: Vec<u32>,
+    pub(crate) counts: Vec<u32>,
 }
 
 #[tauri::command]
@@ -17,7 +17,7 @@ pub fn get_msaa_sample_counts() -> Result<MsaaSupport, InvokeError> {
 }
 
 #[cfg(any(target_os = "ios", feature = "apple-render-check"))]
-fn query() -> anyhow::Result<MsaaSupport> {
+pub(crate) fn query() -> anyhow::Result<MsaaSupport> {
     objc::rc::autoreleasepool(|| {
         let (device, counts) = macroquad::miniquad::graphics::metal::MetalContext::gpu_info()
             .ok_or_else(|| anyhow::anyhow!("Metal GPU is unavailable"))?;
@@ -26,7 +26,7 @@ fn query() -> anyhow::Result<MsaaSupport> {
 }
 
 #[cfg(not(any(target_os = "ios", feature = "apple-render-check")))]
-fn query() -> anyhow::Result<MsaaSupport> {
+pub(crate) fn query() -> anyhow::Result<MsaaSupport> {
     unsafe {
         let entry = ash::Entry::load()?;
         let app_info =

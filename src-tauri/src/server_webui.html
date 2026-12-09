@@ -9,70 +9,101 @@
      page-transition rules below all come from src/assets/main.css, so the WebUI shares
      the PC UI's look instead of re-implementing it. -->
 <link rel="stylesheet" href="/webui.css" />
+<script src="/webui-options.js" defer></script>
+<script>
+  // Android UAs usually include Linux. Windows touch devices keep the desktop shell.
+  const ua = navigator.userAgent;
+  const layout = /Android/i.test(ua) ? 'android'
+    : /Windows/i.test(ua) ? 'windows'
+    : /iPhone|iPad|iPod|Mobile/i.test(ua) || matchMedia('(pointer: coarse)').matches ? 'mobile'
+    : 'desktop';
+  document.documentElement.dataset.layout = layout;
+</script>
 <style>
-  /* Layout only. Every visual (glass, colours, shadows, radii) is from main.css. */
-  html, body { overflow: auto; }
-  body {
-    min-height: 100dvh;
-    background:
-      radial-gradient(1200px 700px at 8% -12%, rgba(var(--main-color-rgb), .20) 0%, transparent 60%),
-      radial-gradient(900px 600px at 105% -5%, rgba(var(--sub-color-rgb), .18) 0%, transparent 55%),
-      var(--bg-color);
-    color: var(--main-color);
+  :root {
+    color-scheme: dark;
+    --chrome: rgba(var(--bg-color-rgb), .84);
+    --ink: color-mix(in srgb, var(--main-color) 34%, #ebeff7);
+    --muted: color-mix(in srgb, var(--main-color) 24%, #a5b1c2);
+    --stroke: rgba(var(--main-color-rgb), .18);
+    --rail-width: 64px;
+    --top-inset: env(safe-area-inset-top, 0px);
+    --bottom-inset: env(safe-area-inset-bottom, 0px);
   }
-  /* API background: same random-image source as the desktop app. The scrim
-     keeps text readable over bright artwork. */
+  body {
+    background:
+      radial-gradient(1000px 760px at 52% 50%, rgba(var(--main-color-rgb), .16), transparent 77%),
+      radial-gradient(800px 420px at 90% 0%, rgba(var(--sub-color-rgb), .13), transparent 75%),
+      var(--bg-color);
+    color: var(--ink);
+    isolation: isolate;
+  }
+  /* Same random background as the app, behind the workbench and its scrim. */
+  .api-bg, .api-bg-scrim { position: fixed; inset: 0; pointer-events: none; }
   .api-bg {
-    position: fixed; inset: 0; z-index: -1; pointer-events: none;
-    background-position: center; background-size: cover; background-repeat: no-repeat;
+    z-index: -2; background-position: center; background-size: cover; background-repeat: no-repeat;
     opacity: 0; transition: opacity .6s ease;
   }
   .api-bg.on { opacity: 1; }
   .api-bg-scrim {
-    position: fixed; inset: 0; z-index: -1; pointer-events: none;
-    background: radial-gradient(ellipse at center, rgba(13,13,13,.30) 0%, rgba(13,13,13,.55) 45%, rgba(13,13,13,.88) 100%);
+    z-index: -1;
+    background: radial-gradient(ellipse at 50% 45%, rgba(12, 16, 22, .52), rgba(10, 13, 19, .91) 88%);
   }
-  .app { display: flex; gap: 18px; max-width: 1180px; margin: 0 auto; padding: 18px; min-height: 100dvh; }
+  .app {
+    height: 100%; min-height: 0;
+    display: grid; grid-template: 'top top' auto 'rail main' minmax(0, 1fr) / var(--rail-width) minmax(0, 1fr);
+  }
+  .appbar {
+    grid-area: top; z-index: 4; min-height: calc(40px + var(--top-inset));
+    padding: var(--top-inset) max(20px, env(safe-area-inset-right)) 0 max(20px, env(safe-area-inset-left));
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    border: 0; border-radius: 0 0 17px 17px; box-shadow: inset 0 -1px 0 var(--stroke); background: var(--chrome);
+  }
+  .brand { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--ink); }
+  .brand b { font-weight: 500; font-size: 1.17rem; letter-spacing: -.025em; white-space: nowrap; }
+  .brand img { display: none; width: 26px; height: 26px; object-fit: contain; }
+  .app-status { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: .72rem; }
+  .connection { display: inline-flex; align-items: center; min-width: 0; white-space: nowrap; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #888; margin-right: 6px; flex: none; }
+  .dot.ok { background: #6ee7a8; box-shadow: 0 0 8px rgba(110,231,168,.65); }
+  .dot.bad { background: #ff8f8f; }
+  .app-status .server-version { border-left: 1px solid var(--stroke); padding-left: 10px; }
 
-  /* ---- Left navigation: same items as the desktop drawer ---- */
   .rail {
-    width: 188px; flex: none; display: flex; flex-direction: column; gap: 6px;
-    padding: 14px 10px; border-radius: 22px; align-self: flex-start; position: sticky; top: 18px;
+    grid-area: rail; z-index: 3; display: flex; flex-direction: column; align-items: center;
+    gap: 4px; padding: 8px; border-color: var(--stroke); background: rgba(var(--bg-color-rgb), .44);
+    border-radius: 16px; overflow: auto; scrollbar-width: none;
   }
-  .brand { display: flex; align-items: center; gap: 9px; padding: 6px 8px 14px; }
-  .brand img { width: 30px; height: 30px; border-radius: 9px; }
-  .brand b { font-size: .98rem; letter-spacing: .03em; }
+  .rail:hover { border-color: var(--stroke); }
+  .rail-logo { display: grid; place-items: center; height: 43px; flex: none; margin-bottom: 7px; }
+  .rail-logo img { width: 30px; height: 30px; object-fit: contain; }
   .nav-item {
-    display: flex; align-items: center; gap: 10px; width: 100%;
-    padding: 10px 12px; border: 0; border-radius: 13px; cursor: pointer;
-    background: transparent; color: inherit; font: inherit; font-size: .9rem;
-    text-align: left; transition: background .18s, color .18s;
+    display: flex; align-items: center; justify-content: center; gap: 3px; flex: none;
+    width: 100%; min-height: 43px; border: 1px solid transparent; border-radius: 12px; cursor: pointer;
+    background: transparent; color: var(--main-color); font: inherit;
+    transition: background .18s, color .18s;
   }
-  .nav-item .ico { width: 18px; height: 18px; flex: none; opacity: .85; }
+  .nav-item .ico { width: 21px; height: 21px; flex: none; }
+  .nav-item:hover { background: rgba(var(--main-color-rgb), .13); }
+  .nav-item.active { background: var(--main-color); color: var(--bg-color); }
+  .nav-item[data-view=settings] { margin-top: auto; }
+  .nav-label {
+    position: absolute; width: 1px; height: 1px; padding: 0;
+    overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
   .card-icon svg { width: 22px; height: 22px; }
   .card-link svg { width: 18px; height: 18px; }
   .version-badge svg { width: 15px; height: 15px; }
-  .nav-item:hover { background: rgba(var(--main-color-rgb), .10); }
-  .nav-item.active {
-    background: rgba(var(--main-color-rgb), .18);
-    box-shadow: inset 0 0 0 1px rgba(var(--main-color-rgb), .35);
-  }
-  .rail-foot { margin-top: auto; padding: 10px 8px 4px; font-size: .72rem; opacity: .7; line-height: 1.6; }
-  .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #888; margin-right: 5px; }
-  .dot.ok { background: #6ee7a8; box-shadow: 0 0 8px rgba(110,231,168,.9); }
-  .dot.bad { background: #ff8f8f; }
-
-  /* ---- Content ---- */
-  .content { flex: 1; min-width: 0; padding-bottom: 40px; }
-  .view { display: none; animation: pageEnter .35s ease both; }
+  .content { grid-area: main; min-width: 0; overflow: auto; scroll-padding-block: 14px 112px; }
+  .view { display: none; }
   .view.active { display: block; }
-  @keyframes pageEnter { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+  .view:not(#view-render) { width: min(100%, 1040px); margin: 0 auto; padding: clamp(14px, 3vw, 34px); }
+  .page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 14px; }
+  .page-head h1 { font-size: 1.18rem; font-weight: 600; margin: 0; }
+  :is(button, a, select, input, [tabindex]):focus-visible { outline: 2px solid var(--main-color); outline-offset: 2px; }
+  .hint, .card h2 { color: var(--muted); }
 
-  .page-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 4px 4px 14px; }
-  .page-head h1 { font-size: 1.25rem; letter-spacing: .04em; margin: 0; }
-
-  /* main.css paints the specular highlight with --bg-color-rgb. On this flat
-     dark backdrop that is invisible, so the WebUI uses a neutral light one. */
+  /* Brighter shared glass highlight over the page's dimmed background. */
   .glass::after {
     background: radial-gradient(circle,
       rgba(255,255,255,.16) 0%,
@@ -97,12 +128,8 @@
   .drop:hover, .drop.over { background: rgba(var(--main-color-rgb), .12); border-color: rgba(var(--main-color-rgb), .8); }
   .drop strong { font-size: .96rem; }
   .drop span { font-size: .74rem; opacity: .66; word-break: break-all; }
-  /* Only the chart drop zone's input is hidden; avatar/respack stay visible. */
-  #file { display: none; }
-
-  .grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 14px; }
-  .field { display: flex; flex-direction: column; gap: 6px; font-size: .72rem; opacity: .9; }
-  .field > span { opacity: .7; }
+  .field { display: flex; flex-direction: column; gap: 6px; font-size: .82rem; }
+  .field > span { color: var(--muted); }
 
   /* One shell for every control. Text fields used to fall back to the browser
      default while number fields got the glass style, which is why the player
@@ -172,10 +199,7 @@
   .btn.ghost { background: transparent; color: inherit; border-color: rgba(var(--main-color-rgb), .4); }
 
   .actions { display: flex; align-items: center; gap: 12px; margin-top: 16px; flex-wrap: wrap; }
-  .hint { font-size: .72rem; opacity: .6; line-height: 1.6; }
-  .rhythm-panel { padding: 14px; margin-top: 16px; border-radius: 14px; }
-  .rhythm-panel .row { padding-top: 0; }
-  .rhythm-options[hidden] { display: none; }
+  .hint { font-size: .76rem; line-height: 1.6; }
   .rhythm-choices { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
   .rhythm-choice {
     display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px;
@@ -235,21 +259,190 @@
   .about-footer { width: min(520px, 100%); border-radius: 16px; padding: 12px; text-align: center; }
   .about-footer p { margin: 0; font-size: .74rem; opacity: .7; }
 
-  /* ---- Mobile: top bar + single column (same idea as the PC UI drawer) ---- */
-  body.is-mobile .app { flex-direction: column; padding: 10px; gap: 10px; }
-  body.is-mobile .rail {
-    width: 100%; position: static; flex-direction: row; align-items: center; overflow-x: auto;
-    padding: 8px; border-radius: 18px; gap: 4px;
+  /* The workbench shows one continuous settings list with a chart card beside it.
+     The compact layout changes only the presentation of this same form. */
+  .render-view.active { display: flex; flex-direction: column; min-height: 100%; }
+  .render-toolbar {
+    flex: none; flex-wrap: wrap; margin: 0; padding: 10px clamp(12px, 2.3vw, 30px);
+    border-radius: 0 0 16px 16px; background: rgba(var(--bg-color-rgb), .35);
+    min-height: 56px; box-shadow: 0 8px 30px rgba(var(--main-color-rgb), .07);
   }
-  body.is-mobile .brand { padding: 4px 10px 4px 4px; }
-  body.is-mobile .brand b { display: none; }
-  body.is-mobile .rail-foot { display: none; }
-  body.is-mobile .nav-item { flex: none; width: auto; padding: 9px 12px; font-size: .84rem; }
-  body.is-mobile .grid { grid-template-columns: 1fr 1fr; }
-  body.is-mobile .colors { grid-template-columns: 1fr; }
-  body.is-mobile .btn { width: 100%; padding: 14px; }
-  body.is-mobile .card { padding: 15px; }
-  body.is-mobile .content { padding-bottom: calc(40px + env(safe-area-inset-bottom)); }
+  .render-toolbar h1 { color: var(--ink); font-size: 1rem; }
+  .toolbar-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .toolbar-actions .btn { font-size: .76rem; padding: 7px 13px; border-radius: 999px; }
+  .toolbar-actions svg { width: 16px; height: 16px; }
+  .workbench {
+    --gutter: clamp(12px, 2vw, 28px);
+    display: grid; flex: 1; min-height: 0; min-width: 0;
+    gap: 14px; padding: 16px var(--gutter) 20px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .chart-panel, .settings-region, .render-actions { min-width: 0; }
+  .chart-panel.card { margin: 0; }
+  .chart-panel h2 { color: var(--main-color); opacity: 1; text-transform: none; letter-spacing: 0; font-size: 1rem; }
+  .chart-panel .hint { margin-top: 8px; }
+  .chart-panel .native-only { margin-top: 12px; }
+  .chart-panel .field { margin-top: 14px; }
+  .chart-panel input[type=range] { width: 100%; min-height: 32px; accent-color: var(--main-color); }
+  .drop {
+    position: relative; isolation: isolate; min-height: 130px; aspect-ratio: 16 / 9;
+    background: linear-gradient(160deg, rgba(var(--main-color-rgb), .12), rgba(var(--sub-color-rgb), .09));
+  }
+  .drop:hover, .drop.over { background: rgba(var(--main-color-rgb), .18); }
+  .drop svg { width: 34px; height: 34px; margin-bottom: 4px; color: var(--main-color); }
+  .drop strong { line-height: 1.3; }
+  #file { display: block; position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+  .drop:focus-within { outline: 2px solid var(--main-color); outline-offset: 2px; }
+  .drop.has-chart { border-style: solid; border-color: rgba(var(--main-color-rgb), .64); }
+  .drop #fileLabel { color: var(--ink); opacity: .78; overflow-wrap: anywhere; word-break: normal; }
+  .chart-panel .dim-label { display: flex; align-items: baseline; justify-content: space-between; font-size: .82rem; }
+  .chart-panel output { color: var(--main-color); }
+  .render-actions {
+    position: sticky; bottom: 0; z-index: 1;
+    display: flex; flex-direction: column; align-items: stretch; gap: 7px;
+    border-radius: 16px; border: 1px solid var(--stroke); background: var(--chrome);
+    backdrop-filter: blur(18px); padding: 12px;
+  }
+  .render-actions .hint { margin: 0; }
+  .settings-region { display: flex; flex-direction: column; min-height: 0; }
+  .settings-region h3 { margin: 0 0 8px; color: var(--main-color); font-size: .96rem; font-weight: 600; }
+  .option-group { padding: 13px 15px; margin-bottom: 10px; background: rgba(var(--bg-color-rgb), .35); }
+  .option-group h2 { margin-bottom: 8px; opacity: 1; }
+  .option-group .grid { grid-template-columns: minmax(0, 1fr); gap: 9px; margin: 0; }
+  .option-group .field > span, .option-group .field > small { color: var(--ink); opacity: .84; }
+  .option-group .row { padding-inline: 0; }
+  .field > select { appearance: auto; }
+  .field > select option { color: #f3f4f9; background: #22252c; }
+  .field > select option:disabled { color: #8f98a4; }
+  .switch i { pointer-events: none; }
+  .switch input:focus-visible + i { outline: 2px solid var(--main-color); outline-offset: 3px; }
+  .switch input:not(:disabled) { cursor: pointer; }
+  .rhythm-speed input { width: min(100%, 280px); margin-top: 0; }
+  #rhythmOutput { margin-top: 8px; }
+  #encoderAvailability:not(:empty) { margin-top: 8px; }
+  [hidden] { display: none !important; }
+
+  /* Real disabled controls are paired with restrained, legible visual cues. */
+  .is-unavailable, .native-only { cursor: not-allowed; }
+  .field.is-unavailable > :is(input, select), .field > :is(input, select):disabled {
+    color: var(--muted); border-style: dashed; border-color: var(--stroke);
+    background: rgba(var(--bg-color-rgb), .38); cursor: not-allowed;
+  }
+  .row.is-unavailable, .field.is-unavailable > span { color: var(--muted); }
+  .is-unavailable .switch i { opacity: .58; }
+  .availability-note { color: var(--muted); font-size: .72rem; line-height: 1.4; }
+  .btn:disabled { cursor: not-allowed; }
+  .btn.native-only:disabled {
+    opacity: 1; color: var(--muted); background: rgba(var(--main-color-rgb), .045); border: 1px dashed var(--stroke);
+  }
+  .btn.native-only small { color: var(--muted); font-size: .66rem; }
+  .btn.native-only:hover { filter: none; }
+
+  /* In Android and narrow desktop windows the same category buttons are chips. */
+  .category-nav { min-width: 0; margin: 0 0 10px; }
+  .category-toggle, .category-label { display: none; }
+  .category-items {
+    display: flex; overflow: auto; gap: 7px; padding: 4px;
+    scroll-padding-inline: 4px; scrollbar-width: thin;
+  }
+  .category-button {
+    flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: 38px;
+    padding: 6px 13px; border-radius: 999px; color: var(--ink); border: 1px solid var(--stroke);
+    background: rgba(var(--bg-color-rgb), .62); font: inherit; font-size: .8rem;
+    cursor: pointer; white-space: nowrap;
+  }
+  .category-button svg { width: 17px; height: 17px; color: var(--main-color); }
+  .category-button[aria-current=location] {
+    color: var(--main-color); background: rgba(var(--main-color-rgb), .16); border-color: rgba(var(--main-color-rgb), .55);
+  }
+  .settings-stack:not(.active) { display: none; }
+
+  @media (min-width: 664px) {
+    :root:is([data-layout=windows], [data-layout=desktop]) .render-view.active { height: 100%; }
+    :root:is([data-layout=windows], [data-layout=desktop]) .workbench {
+      grid-template: 'wheel settings chart' minmax(0, 1fr) 'wheel settings actions' auto
+        / 32px minmax(0, 1fr) clamp(209px, 25vw, 334px);
+      gap: 0 12px; padding-left: 0;
+    }
+    :root:is([data-layout=windows], [data-layout=desktop]) .chart-panel { grid-area: chart; overflow: auto; align-self: stretch; }
+    :root:is([data-layout=windows], [data-layout=desktop]) .render-actions { grid-area: actions; margin-top: 12px; }
+    :root:is([data-layout=windows], [data-layout=desktop]) .settings-region { grid-area: settings; }
+    :root:is([data-layout=windows], [data-layout=desktop]) .settings-scroll {
+      height: 100%; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin;
+    }
+    :root:is([data-layout=windows], [data-layout=desktop]) .settings-stack { display: block; padding: 0 4px 9px; }
+    :root:is([data-layout=windows], [data-layout=desktop]) .settings-stack:last-child { min-height: 100%; }
+    :root:is([data-layout=windows], [data-layout=desktop]) .option-group .field {
+      display: grid; grid-template-columns: minmax(105px, 155px) minmax(0, 280px); align-items: center;
+    }
+    :root:is([data-layout=windows], [data-layout=desktop]) .option-group .field > small { grid-column: 2; }
+    :root:is([data-layout=windows], [data-layout=desktop]) .category-nav {
+      grid-area: wheel; z-index: 2; position: relative; align-self: center; width: 32px; height: min(74%, 420px); margin: 0;
+    }
+    :root:is([data-layout=windows], [data-layout=desktop]) .category-nav::before {
+      content: ''; position: absolute; pointer-events: none; inset: 0 -2px 0 -100%;
+      border-radius: 0 100% 100% 0 / 0 50% 50% 0; border-right: 1px solid var(--stroke);
+    }
+    :root:is([data-layout=windows], [data-layout=desktop]) .category-toggle {
+      display: grid; place-items: center; position: absolute; z-index: 2; left: 0; top: 50%; transform: translateY(-50%);
+      width: 32px; height: 44px; border: 1px solid var(--main-color); border-radius: 0 12px 12px 0;
+      color: var(--main-color); background: var(--chrome); font: inherit; font-size: 1rem; cursor: pointer;
+    }
+    :root:is([data-layout=windows], [data-layout=desktop]) .category-toggle svg { width: 16px; height: 16px; }
+    :root:is([data-layout=windows], [data-layout=desktop]) .category-toggle[aria-expanded=true] svg { transform: rotate(180deg); }
+    :root:is([data-layout=windows], [data-layout=desktop]) .category-items {
+      position: absolute; inset: 50% auto auto 31px; transform: translateY(-50%); width: 144px;
+      display: grid; gap: 4px; padding: 6px; overflow: visible; border-radius: 14px;
+    }
+    :root:is([data-layout=windows], [data-layout=desktop]) .category-button { min-height: 33px; }
+    :root:is([data-layout=windows], [data-layout=desktop]) .category-nav.is-expanded .category-items {
+      background: var(--chrome); border: 1px solid var(--stroke); backdrop-filter: blur(18px);
+    }
+    :root:is([data-layout=windows], [data-layout=desktop]) .category-nav:not(.is-expanded) .category-items { visibility: hidden; }
+    :root:is([data-layout=windows], [data-layout=desktop]) .category-label {
+      display: block; position: absolute; inset: 15% auto 15% 0; width: 28px; pointer-events: none;
+    }
+    .category-label span {
+      position: absolute; top: var(--dot-top); left: var(--dot-left); width: 5px; height: 5px; border-radius: 50%;
+      background: var(--main-color); opacity: .4;
+    }
+    .category-label .active { width: 7px; height: 7px; opacity: 1; box-shadow: 0 0 10px var(--main-color); }
+    .category-nav.is-expanded .category-label { visibility: hidden; }
+  }
+  @media (max-width: 663px) { :root { --rail-width: 48px; } }
+  :root:is([data-layout=android], [data-layout=mobile]) .app {
+    grid-template: 'top' auto 'main' minmax(0, 1fr) 'rail' auto / minmax(0, 1fr);
+  }
+  :root:is([data-layout=android], [data-layout=mobile]) .appbar { min-height: calc(58px + var(--top-inset)); }
+  :root:is([data-layout=android], [data-layout=mobile]) .brand img { display: block; }
+  :root:is([data-layout=android], [data-layout=mobile]) .rail {
+    flex-direction: row; align-items: stretch; justify-content: space-around; overflow: visible;
+    padding: 4px max(6px, env(safe-area-inset-right)) calc(4px + var(--bottom-inset)) max(6px, env(safe-area-inset-left));
+    gap: 4px; border: 0; border-radius: 16px 16px 0 0;
+    box-shadow: inset 0 1px 0 var(--stroke); background: var(--chrome);
+  }
+  :root:is([data-layout=android], [data-layout=mobile]) .rail-logo { display: none; }
+  :root:is([data-layout=android], [data-layout=mobile]) .nav-item {
+    flex: 1; flex-direction: column; width: auto; min-width: 0; min-height: 50px; margin: 0;
+  }
+  :root:is([data-layout=android], [data-layout=mobile]) .nav-item.active {
+    background: rgba(var(--main-color-rgb), .16); border-color: var(--stroke); color: var(--main-color);
+  }
+  :root:is([data-layout=android], [data-layout=mobile]) .nav-label {
+    position: static; width: auto; height: auto; clip-path: none; font-size: .69rem;
+  }
+  :root:is([data-layout=android], [data-layout=mobile]) .workbench { width: min(100%, 690px); margin: 0 auto; }
+  @media (max-width: 600px) {
+    .appbar { padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right)); }
+    .app-status .server-version { display: none; }
+    .chart-panel .drop { aspect-ratio: auto; }
+    .colors { grid-template-columns: 1fr; }
+    .rhythm-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .field > :is(input:not([type=file]), select) { font-size: 1rem; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .api-bg, .category-button, .nav-item { transition: none; }
+  }
 .player-overlay{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.82);backdrop-filter:blur(18px)}
 .player-overlay[hidden]{display:none}
 .player-box{position:relative;width:min(92vw,1280px);max-height:88vh;border-radius:18px;overflow:hidden;background:#000;box-shadow:0 24px 80px rgba(0,0,0,.6)}
@@ -261,147 +454,229 @@
 <div id="apiBg" class="api-bg" aria-hidden="true"></div>
 <div class="api-bg-scrim" aria-hidden="true"></div>
 <div class="app">
-  <aside class="rail glass fluent-glass">
-    <div class="brand">
-      <img src="/phi-tklogo.png" alt="Phi-TKC" />
-      <b>Phi-TKC</b>
+  <header class="appbar glass blur-glass">
+    <div class="brand"><img src="/phi-tklogo.png" alt="" /><b>Phi-TKC</b></div>
+    <div class="app-status">
+      <span class="connection"><span class="dot" id="connDot" aria-hidden="true"></span><span id="connText">连接中…</span></span>
+      <span class="server-version" id="railVersion"></span>
     </div>
-    <button class="nav-item active" data-view="render"><svg class="ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill="currentColor" d="M5 5.274c0-1.707 1.826-2.792 3.325-1.977l12.362 6.727c1.566.852 1.566 3.1 0 3.952L8.325 20.702C6.826 21.518 5 20.432 5 18.726z"/></svg>渲染</button>
-    <button class="nav-item" data-view="tasks"><svg class="ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill="currentColor" d="M6.78 4.78a.75.75 0 0 0-1.06-1.06L3.75 5.69l-.47-.47a.75.75 0 0 0-1.06 1.06l1 1a.75.75 0 0 0 1.06 0zm14.47 13.227H9.75l-.102.007a.75.75 0 0 0 .102 1.493h11.5l.102-.007a.75.75 0 0 0-.102-1.493m0-6.507H9.75l-.102.007A.75.75 0 0 0 9.75 13h11.5l.102-.007a.75.75 0 0 0-.102-1.493m0-6.5H9.75l-.102.007A.75.75 0 0 0 9.75 6.5h11.5l.102-.007A.75.75 0 0 0 21.25 5M6.78 17.78a.75.75 0 1 0-1.06-1.06l-1.97 1.97l-.47-.47a.75.75 0 0 0-1.06 1.06l1 1a.75.75 0 0 0 1.06 0zm0-7.56a.75.75 0 0 1 0 1.06l-2.5 2.5a.75.75 0 0 1-1.06 0l-1-1a.75.75 0 1 1 1.06-1.06l.47.47l1.97-1.97a.75.75 0 0 1 1.06 0"/></svg>任务</button>
-    <button class="nav-item" data-view="settings"><svg class="ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill="currentColor" d="M12.012 2.25c.734.008 1.465.093 2.182.253a.75.75 0 0 1 .582.649l.17 1.527a1.384 1.384 0 0 0 1.927 1.116l1.4-.615a.75.75 0 0 1 .85.174a9.8 9.8 0 0 1 2.205 3.792a.75.75 0 0 1-.272.825l-1.241.916a1.38 1.38 0 0 0 0 2.226l1.243.915a.75.75 0 0 1 .272.826a9.8 9.8 0 0 1-2.204 3.792a.75.75 0 0 1-.849.175l-1.406-.617a1.38 1.38 0 0 0-1.926 1.114l-.17 1.526a.75.75 0 0 1-.571.647a9.5 9.5 0 0 1-4.406 0a.75.75 0 0 1-.572-.647l-.169-1.524a1.382 1.382 0 0 0-1.925-1.11l-1.406.616a.75.75 0 0 1-.85-.175a9.8 9.8 0 0 1-2.203-3.796a.75.75 0 0 1 .272-.826l1.243-.916a1.38 1.38 0 0 0 0-2.226l-1.243-.914a.75.75 0 0 1-.272-.826a9.8 9.8 0 0 1 2.205-3.792a.75.75 0 0 1 .85-.174l1.4.615a1.387 1.387 0 0 0 1.93-1.118l.17-1.526a.75.75 0 0 1 .583-.65q1.074-.238 2.201-.252m0 1.5a9 9 0 0 0-1.354.117l-.11.977A2.886 2.886 0 0 1 6.526 7.17l-.899-.394A8.3 8.3 0 0 0 4.28 9.092l.797.587a2.88 2.88 0 0 1 .001 4.643l-.799.588c.32.842.776 1.626 1.348 2.322l.905-.397a2.882 2.882 0 0 1 4.017 2.318l.109.984c.89.15 1.799.15 2.688 0l.11-.984a2.88 2.88 0 0 1 4.018-2.322l.904.396a8.3 8.3 0 0 0 1.348-2.318l-.798-.588a2.88 2.88 0 0 1-.001-4.643l.797-.587a8.3 8.3 0 0 0-1.348-2.317l-.897.393a2.884 2.884 0 0 1-4.023-2.324l-.109-.976a9 9 0 0 0-1.334-.117M12 8.25a3.75 3.75 0 1 1 0 7.5a3.75 3.75 0 0 1 0-7.5m0 1.5a2.25 2.25 0 1 0 0 4.5a2.25 2.25 0 0 0 0-4.5"/></svg>设置</button>
-    <button class="nav-item" data-view="about"><svg class="ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill="currentColor" d="M12.002 1.999c5.523 0 10.001 4.478 10.001 10.002c0 5.523-4.478 10.001-10.001 10.001C6.478 22.002 2 17.524 2 12.001C2 6.477 6.478 1.999 12.002 1.999m0 1.5a8.502 8.502 0 1 0 0 17.003a8.502 8.502 0 0 0 0-17.003M12 10.5a.75.75 0 0 1 .75.75v5a.75.75 0 0 1-1.5 0v-5a.75.75 0 0 1 .75-.75M12 9a1 1 0 1 0 0-2a1 1 0 0 0 0 2"/></svg>关于</button>
-    <div class="rail-foot">
-      <div><span class="dot" id="connDot"></span><span id="connText">连接中…</span></div>
-      <div id="railVersion"></div>
-    </div>
-  </aside>
+  </header>
+  <nav class="rail glass fluent-glass" aria-label="主导航">
+    <div class="rail-logo"><img src="/phi-tklogo.png" alt="" /></div>
+    <button type="button" title="渲染" class="nav-item active" data-view="render" aria-current="page"><svg class="ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill="currentColor" d="M5 5.274c0-1.707 1.826-2.792 3.325-1.977l12.362 6.727c1.566.852 1.566 3.1 0 3.952L8.325 20.702C6.826 21.518 5 20.432 5 18.726z"/></svg><span class="nav-label">渲染</span></button>
+    <button type="button" title="任务" class="nav-item" data-view="tasks"><svg class="ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill="currentColor" d="M6.78 4.78a.75.75 0 0 0-1.06-1.06L3.75 5.69l-.47-.47a.75.75 0 0 0-1.06 1.06l1 1a.75.75 0 0 0 1.06 0zm14.47 13.227H9.75l-.102.007a.75.75 0 0 0 .102 1.493h11.5l.102-.007a.75.75 0 0 0-.102-1.493m0-6.507H9.75l-.102.007A.75.75 0 0 0 9.75 13h11.5l.102-.007a.75.75 0 0 0-.102-1.493m0-6.5H9.75l-.102.007A.75.75 0 0 0 9.75 6.5h11.5l.102-.007A.75.75 0 0 0 21.25 5M6.78 17.78a.75.75 0 1 0-1.06-1.06l-1.97 1.97l-.47-.47a.75.75 0 0 0-1.06 1.06l1 1a.75.75 0 0 0 1.06 0zm0-7.56a.75.75 0 0 1 0 1.06l-2.5 2.5a.75.75 0 0 1-1.06 0l-1-1a.75.75 0 1 1 1.06-1.06l.47.47l1.97-1.97a.75.75 0 0 1 1.06 0"/></svg><span class="nav-label">任务</span></button>
+    <button type="button" title="关于" class="nav-item" data-view="about"><svg class="ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill="currentColor" d="M12.002 1.999c5.523 0 10.001 4.478 10.001 10.002c0 5.523-4.478 10.001-10.001 10.001C6.478 22.002 2 17.524 2 12.001C2 6.477 6.478 1.999 12.002 1.999m0 1.5a8.502 8.502 0 1 0 0 17.003a8.502 8.502 0 0 0 0-17.003M12 10.5a.75.75 0 0 1 .75.75v5a.75.75 0 0 1-1.5 0v-5a.75.75 0 0 1 .75-.75M12 9a1 1 0 1 0 0-2a1 1 0 0 0 0 2"/></svg><span class="nav-label">关于</span></button>
+    <button type="button" title="设置" class="nav-item" data-view="settings"><svg class="ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill="currentColor" d="M12.012 2.25c.734.008 1.465.093 2.182.253a.75.75 0 0 1 .582.649l.17 1.527a1.384 1.384 0 0 0 1.927 1.116l1.4-.615a.75.75 0 0 1 .85.174a9.8 9.8 0 0 1 2.205 3.792a.75.75 0 0 1-.272.825l-1.241.916a1.38 1.38 0 0 0 0 2.226l1.243.915a.75.75 0 0 1 .272.826a9.8 9.8 0 0 1-2.204 3.792a.75.75 0 0 1-.849.175l-1.406-.617a1.38 1.38 0 0 0-1.926 1.114l-.17 1.526a.75.75 0 0 1-.571.647a9.5 9.5 0 0 1-4.406 0a.75.75 0 0 1-.572-.647l-.169-1.524a1.382 1.382 0 0 0-1.925-1.11l-1.406.616a.75.75 0 0 1-.85-.175a9.8 9.8 0 0 1-2.203-3.796a.75.75 0 0 1 .272-.826l1.243-.916a1.38 1.38 0 0 0 0-2.226l-1.243-.914a.75.75 0 0 1-.272-.826a9.8 9.8 0 0 1 2.205-3.792a.75.75 0 0 1 .85-.174l1.4.615a1.387 1.387 0 0 0 1.93-1.118l.17-1.526a.75.75 0 0 1 .583-.65q1.074-.238 2.201-.252m0 1.5a9 9 0 0 0-1.354.117l-.11.977A2.886 2.886 0 0 1 6.526 7.17l-.899-.394A8.3 8.3 0 0 0 4.28 9.092l.797.587a2.88 2.88 0 0 1 .001 4.643l-.799.588c.32.842.776 1.626 1.348 2.322l.905-.397a2.882 2.882 0 0 1 4.017 2.318l.109.984c.89.15 1.799.15 2.688 0l.11-.984a2.88 2.88 0 0 1 4.018-2.322l.904.396a8.3 8.3 0 0 0 1.348-2.318l-.798-.588a2.88 2.88 0 0 1-.001-4.643l.797-.587a8.3 8.3 0 0 0-1.348-2.317l-.897.393a2.884 2.884 0 0 1-4.023-2.324l-.109-.976a9 9 0 0 0-1.334-.117M12 8.25a3.75 3.75 0 1 1 0 7.5a3.75 3.75 0 0 1 0-7.5m0 1.5a2.25 2.25 0 1 0 0 4.5a2.25 2.25 0 0 0 0-4.5"/></svg><span class="nav-label">设置</span></button>
+  </nav>
 
   <main class="content">
     <!-- ================= Render ================= -->
-    <section class="view active" id="view-render">
-      <div class="page-head">
-        <h1>渲染</h1>
+    <section class="view render-view active" id="view-render">
+      <div class="page-head render-toolbar glass">
+        <h1>渲染工作台</h1>
+        <div class="toolbar-actions" role="group" aria-label="客户端功能">
+          <button class="btn ghost native-only" type="button" disabled title="请在 Phi-TKC 客户端试玩谱面"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10c3 0 4 3 4 7 0 3-2 4-4 2l-1-1H8l-1 1c-2 2-4 1-4-2 0-4 1-7 4-7z M6.5 11h5 M9 8.5v5 M16 10h.1 M18 12h.1" /></svg>试玩 <small>仅客户端</small></button>
+          <button class="btn ghost native-only" type="button" disabled title="请在 Phi-TKC 客户端预览谱面"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-6 10-6 10 6 10 6-3 6-10 6-10-6-10-6z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" /></svg>预览 <small>仅客户端</small></button>
+        </div>
       </div>
-
-      <form class="card glass fluent-glass" id="form">
-        <h2>谱面</h2>
-        <label class="drop" id="drop" for="file">
-          <strong>选择谱面压缩包</strong>
-          <span id="fileLabel">.pez / .zip / .pgr / .rpe</span>
-        </label>
-        <input type="file" id="file" name="file" accept=".pez,.zip,.pgr,.rpe" />
-
-        <div class="grid">
-          <label class="field"><span>分辨率</span>
-            <select name="resolution">
-              <option>1920x1440</option><option>1920x1080</option><option>1280x960</option>
-              <option>2560x1920</option><option>3840x2560</option><option>2844x2132</option>
-              <option>2388x1668</option><option>1600x1080</option><option>7680x5760</option>
-            </select>
+      <form class="workbench" id="form" method="post" action="/">
+        <section class="chart-panel card glass fluent-glass" aria-labelledby="chartHeading">
+          <h2 id="chartHeading">配置谱面</h2>
+          <label class="drop" id="drop" for="file">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6a2 2 0 0 1 2-2h5l2 2h5a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z M12 16V9 M9 12l3-3 3 3" /></svg>
+            <strong>选择谱面压缩包</strong>
+            <span id="fileLabel">.pez / .zip / .pgr / .rpe</span>
+            <input type="file" id="file" name="file" accept=".pez,.zip,.pgr,.rpe" aria-describedby="fileLabel" />
           </label>
-          <label class="field"><span>帧率</span><input type="number" name="fps" value="60" min="1" max="240" /></label>
-          <label class="field"><span>CRF</span><input type="number" name="crf" value="20" min="1" max="51" /></label>
-          <label class="field"><span>容器</span>
-            <select name="format"><option value="mp4">mp4</option><option value="mov">mov</option></select>
+          <p class="hint" id="chartHint">可将谱面文件拖到此处。</p>
+          <button class="btn ghost native-only" type="button" disabled title="网页版支持文件上传。请在 Phi-TKC 客户端选择本地目录。">打开本地目录 <small>仅客户端</small></button>
+          <label class="field">
+            <span class="dim-label">背景压暗 <output id="chartDimValue" for="chartDim">30%</output></span>
+            <input type="range" id="chartDim" name="dim" value="30" min="0" max="100" aria-label="背景压暗" />
           </label>
-        </div>
-
-        <section class="rhythm-panel clear-glass">
-          <div class="row"><span id="rhythmAnalysisLabel">节奏解析模式</span><label class="switch"><input type="checkbox" name="rhythm-analysis" role="switch" aria-labelledby="rhythmAnalysisLabel" /><i></i></label></div>
-          <p class="hint">在底部延伸 BPM 节拍器与滚动音符时间线，并从曲绘提取配色。</p>
-          <div id="rhythmOptions" class="rhythm-options" hidden>
-            <p class="hint" id="rhythmTypesLabel">解析音符类型</p>
-            <div class="rhythm-choices" role="group" aria-labelledby="rhythmTypesLabel">
-              <label class="rhythm-choice"><input type="checkbox" name="rhythm-tap" checked /> Tap</label>
-              <label class="rhythm-choice"><input type="checkbox" name="rhythm-drag" /> Drag</label>
-              <label class="rhythm-choice"><input type="checkbox" name="rhythm-hold" checked /> Hold</label>
-              <label class="rhythm-choice"><input type="checkbox" name="rhythm-flick" /> Flick</label>
-            </div>
-            <p id="rhythmEmpty" class="hint" hidden>仅显示 BPM 与逐拍参考线。</p>
-            <label class="rhythm-speed"><span>流速 / Speed</span>
-              <input type="number" name="rhythm-speed" min="0.1" max="10" step="any" value="1.0" required inputmode="decimal" aria-describedby="rhythmSpeedHint" />
-            </label>
-            <p id="rhythmSpeedHint" class="hint">流速越高，时间线移动越快，音符间距越大。仅影响底栏，不改变 BPM 节拍时间或谱面播放速度。</p>
-          </div>
-          <p id="rhythmOutput" class="hint" role="status"></p>
         </section>
-
-        <h2>画面</h2>
-        <div class="grid">
-          <label class="field"><span>背景压暗 (0-100)</span><input type="number" name="dim" value="30" min="0" max="100" /></label>
-          <label class="field"><span>结算秒数</span><input type="number" name="ending" value="3" step="0.1" /></label>
-          <label class="field"><span>谱面缩放</span><input type="number" name="chart-ratio" value="1.0" step="0.01" /></label>
-          <label class="field"><span>流速</span><input type="number" name="speed" value="1.0" step="0.05" /></label>
-          <label class="field"><span>音符缩放</span><input type="number" name="note-scale" value="1.0" step="0.05" /></label>
-          <label class="field"><span>MSAA</span>
-            <select name="sample-count"><option>4</option><option>1</option><option>2</option><option>8</option><option>16</option></select>
-          </label>
-          <label class="field"><span>玩家名</span><input type="text" name="name" placeholder="可留空" /></label>
-          <label class="field"><span>rks</span><input type="number" name="rks" value="6.16" step="0.01" /></label>
+        <nav class="category-nav" id="categoryNav" aria-label="渲染参数分类">
+          <button type="button" class="category-toggle" id="categoryToggle" aria-label="展开参数分类" aria-expanded="false" aria-controls="categoryItems"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7" /></svg></button>
+          <div class="category-label" id="categoryDots" aria-hidden="true"></div>
+          <div class="category-items" id="categoryItems">
+            <button class="category-button" type="button" data-category="output" aria-controls="category-output" aria-current="location"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18v14H3z M17 11l-4-2.5v5z" /></svg><span>输出</span></button>
+            <button class="category-button" type="button" data-category="audio" aria-controls="category-audio"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l11-2v13 M9 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0 M20 16a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0" /></svg><span>音频</span></button>
+            <button class="category-button" type="button" data-category="game" aria-controls="category-game"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 7h10c3 0 4 3 4 7 0 3-2 4-4 2l-1-1H8l-1 1c-2 2-4 1-4-2 0-4 1-7 4-7z M6.5 11h5 M9 8.5v5 M16 10h.1 M18 12h.1" /></svg><span>游玩</span></button>
+            <button class="category-button" type="button" data-category="graphics" aria-controls="category-graphics"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18h1.5a1.5 1.5 0 0 0 .9-2.7 1.5 1.5 0 0 1 .9-2.7H18a3 3 0 0 0 3-3A9 9 0 0 0 12 3z M7.5 11H8 M10 7h.5 M15 7h.5 M18 11h.5" /></svg><span>画面</span></button>
+            <button class="category-button" type="button" data-category="player" aria-controls="category-player"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0z" /></svg><span>玩家与界面</span></button>
+            <button class="category-button" type="button" data-category="analysis" aria-controls="category-analysis"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h3l3-6 4 12 3-6h5" /></svg><span>节奏解析</span></button>
+            <button class="category-button" type="button" data-category="debug" aria-controls="category-debug"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 7l-2-3 M15 7l2-3 M5 9h2 M17 9h2 M4 14h3 M17 14h3 M5 19h3 M16 19h3 M7 12a5 5 0 1 1 10 0v4a5 5 0 1 1-10 0z M12 12v8" /></svg><span>调试</span></button>
+          </div>
+        </nav>
+        <div class="settings-region">
+          <div class="settings-scroll" id="settingsScroll" role="region" aria-label="渲染参数">
+            <section class="settings-stack active" id="category-output" data-settings="output" aria-labelledby="category-heading-output">
+              <h3 id="category-heading-output">输出</h3>
+              <div class="card option-group glass fluent-glass">
+                <h2>分辨率与帧率</h2>
+                <div class="grid">
+                  <label class="field"><span>分辨率</span>
+                    <select name="resolution">
+                        <option>1920x1440</option><option>1920x1080</option><option>1280x960</option>
+                        <option>2560x1920</option><option>3840x2560</option><option>2844x2132</option>
+                        <option>2388x1668</option><option>1600x1080</option><option>7680x5760</option>
+                      </select>
+            </label>
+                  <label class="field"><span>帧率</span><input type="number" name="fps" value="60" min="1" max="240" /></label>
+                  <label class="field"><span>MSAA</span>
+                    <select name="sample-count"><option>4</option><option>1</option><option>2</option><option>8</option><option>16</option></select>
+                  </label>
+                </div>
+              </div>
+              <div class="card option-group glass fluent-glass">
+                <h2>编码器</h2>
+                <div class="grid">
+                  <label class="field"><span>编码格式</span>
+                    <select name="codec"><option>h264</option><option>hevc</option><option>av1</option></select>
+                  </label>
+                  <label class="field"><span>编码器</span>
+                    <select name="encoder"><option>auto</option><option>nvenc</option><option>qsv</option><option>amf</option><option>vulkan</option><option>dx12</option><option>cpu</option></select>
+                  </label>
+                  <label class="field"><span>预设</span>
+                    <select name="preset"><option>medium</option><option>veryfast</option><option>fast</option><option>slow</option><option>veryslow</option></select>
+                  </label>
+                  <label class="field"><span>容器</span>
+                    <select name="format"><option value="mp4">mp4</option><option value="mov">mov</option></select>
+                  </label>
+                </div>
+                <p id="encoderAvailability" class="hint" role="status"></p>
+              </div>
+              <div class="card option-group glass fluent-glass">
+                <h2>码率</h2>
+                <div class="grid">
+                  <label class="field"><span>码率控制</span>
+                    <select name="bitrate-control"><option>CRF</option><option>CBR</option></select>
+                  </label>
+                  <label class="field"><span>CRF</span><input type="number" name="crf" value="20" min="1" max="51" /></label>
+                  <label class="field"><span>显式码率（覆盖 CRF）</span><input type="text" name="bitrate" placeholder="8000k" /></label>
+                </div>
+              </div>
+              <div class="card option-group glass fluent-glass">
+                <h2>性能</h2>
+                <div class="row"><span id="label-no-hw-accel">关闭硬件加速</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-no-hw-accel" name="no-hw-accel" /><i></i></label></div>
+                <div class="row"><span id="label-fxaa">FXAA</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-fxaa" name="fxaa" /><i></i></label></div>
+                <div class="row"><span id="label-ffmpeg-thread">FFmpeg 多线程</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-ffmpeg-thread" name="ffmpeg-thread" /><i></i></label></div>
+              </div>
+            </section>
+            <section class="settings-stack" id="category-audio" data-settings="audio" aria-labelledby="category-heading-audio">
+              <h3 id="category-heading-audio">音频</h3>
+              <div class="card option-group glass fluent-glass">
+                <h2>音量</h2>
+                <div class="grid">
+                  <label class="field"><span>音乐音量</span><input type="number" name="volume-music" value="1.0" min="0" max="1" step="0.05" /></label>
+                  <label class="field"><span>音效音量</span><input type="number" name="volume-sfx" value="1.0" min="0" max="1" step="0.05" /></label>
+                </div>
+              </div>
+              <div class="card option-group glass fluent-glass">
+                <h2>音频格式</h2>
+                <div class="grid">
+                  <label class="field"><span>采样率</span><input type="number" name="target-audio" value="48000" step="1000" /></label>
+                  <label class="field"><span>音频格式</span>
+                    <select name="audio-format"><option>flac</option><option>aac</option><option>opus</option><option>mp3</option><option>wav</option></select>
+                  </label>
+                  <label class="field"><span>位深</span>
+                    <select name="audio-bit"><option value="">默认</option><option>16</option><option>24</option><option>32</option></select>
+                  </label>
+                  <label class="field"><span>音频延迟帧</span><input type="number" name="audio-delay-frames" value="0" /></label>
+                </div>
+              </div>
+            </section>
+            <section class="settings-stack" id="category-game" data-settings="game" aria-labelledby="category-heading-game">
+              <h3 id="category-heading-game">游玩</h3>
+              <div class="card option-group glass fluent-glass">
+                <h2>速度与缩放</h2>
+                <div class="grid">
+                  <label class="field"><span>流速</span><input type="number" name="speed" value="1.0" step="0.05" /></label>
+                  <label class="field"><span>谱面缩放</span><input type="number" name="chart-ratio" value="1.0" step="0.01" /></label>
+                  <label class="field"><span>音符缩放</span><input type="number" name="note-scale" value="1.0" step="0.05" /></label>
+                </div>
+                <div class="row"><span id="label-flid-x">水平镜像</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-flid-x" name="flid-x" /><i></i></label></div>
+                <div class="row"><span id="label-aggressive">Aggressive</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-aggressive" name="aggressive" /><i></i></label></div>
+                <div class="row"><span id="label-hand-split">手序拆分</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-hand-split" name="hand-split" /><i></i></label></div>
+              </div>
+              <div class="card option-group glass fluent-glass">
+                <h2>流程</h2>
+                <div class="grid">
+                  <label class="field"><span>结算秒数</span><input type="number" name="ending" value="3" step="0.1" /></label>
+                </div>
+                <div class="row"><span id="label-result">显示结算画面</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-result" name="result" /><i></i></label></div>
+                <div class="row"><span id="label-load">显示加载动画</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-load" name="load" /><i></i></label></div>
+              </div>
+            </section>
+            <section class="settings-stack" id="category-graphics" data-settings="graphics" aria-labelledby="category-heading-graphics">
+              <h3 id="category-heading-graphics">画面</h3>
+              <div class="card option-group glass fluent-glass">
+                <h2>视觉效果</h2>
+                <div class="row"><span id="label-background">谱面插画作背景</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-background" name="background" /><i></i></label></div>
+                <div class="row"><span id="label-no-particle">关闭粒子</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-no-particle" name="no-particle" /><i></i></label></div>
+                <div class="row"><span id="label-no-effect">关闭背景特效</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-no-effect" name="no-effect" /><i></i></label></div>
+                <div class="row"><span id="label-no-double-hint">关闭双押提示线</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-no-double-hint" name="no-double-hint" /><i></i></label></div>
+              </div>
+            </section>
+            <section class="settings-stack" id="category-player" data-settings="player" aria-labelledby="category-heading-player">
+              <h3 id="category-heading-player">玩家与界面</h3>
+              <div class="card option-group glass fluent-glass">
+                <h2>玩家资料与资源包</h2>
+                <div class="grid">
+                  <label class="field"><span>玩家名</span><input type="text" name="name" placeholder="可留空" /></label>
+                  <label class="field"><span>rks</span><input type="number" name="rks" value="6.16" step="0.01" /></label>
+                  <label class="field"><span>头像图片</span><input type="file" name="avatar" accept="image/*" class="file-input" /></label>
+                  <label class="field"><span>资源包 (.zip)</span><input type="file" name="respack" accept=".zip" class="file-input" /></label>
+                </div>
+              </div>
+              <div class="card option-group glass fluent-glass">
+                <h2>界面元素</h2>
+                <div class="grid">
+                  <label class="field"><span>Combo 文本</span><input type="text" name="combo" value="AUTOPLAY" /></label>
+                  <label class="field"><span>水印</span><input type="text" name="watermark" placeholder="可留空" /></label>
+                  <label class="field"><span>显示 UI（逗号分隔 / all / none）</span><input type="text" name="ui" placeholder="all" /></label>
+                  <label class="field"><span>隐藏 UI（在显示之后应用）</span><input type="text" name="hide-ui" placeholder="pb,pause" /></label>
+                </div>
+                <div class="row"><span id="label-bar">进度条</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-bar" name="bar" /><i></i></label></div>
+                <div class="row"><span id="label-score-aim">目标分数</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-score-aim" name="score-aim" /><i></i></label></div>
+              </div>
+            </section>
+            <section class="settings-stack" id="category-analysis" data-settings="analysis" aria-labelledby="category-heading-analysis">
+              <h3 id="category-heading-analysis">节奏解析</h3>
+              <div class="card option-group glass fluent-glass">
+                <h2>节奏解析模式</h2>
+                <div class="row"><span id="rhythmAnalysisLabel">节奏解析模式</span><label class="switch"><input type="checkbox" name="rhythm-analysis" role="switch" aria-labelledby="rhythmAnalysisLabel" /><i></i></label></div>
+                <p class="hint">在底部延伸 BPM 节拍器与滚动音符时间线，并从曲绘提取配色。</p>
+                <div id="rhythmOptions" class="rhythm-options" hidden>
+                  <p class="hint" id="rhythmTypesLabel">解析音符类型</p>
+                  <div class="rhythm-choices" role="group" aria-labelledby="rhythmTypesLabel">
+                    <label class="rhythm-choice"><input type="checkbox" name="rhythm-tap" checked /> Tap</label>
+                    <label class="rhythm-choice"><input type="checkbox" name="rhythm-drag" /> Drag</label>
+                    <label class="rhythm-choice"><input type="checkbox" name="rhythm-hold" checked /> Hold</label>
+                    <label class="rhythm-choice"><input type="checkbox" name="rhythm-flick" /> Flick</label>
+                  </div>
+                  <p id="rhythmEmpty" class="hint" hidden>仅显示 BPM 与逐拍参考线。</p>
+                  <label class="field rhythm-speed"><span>流速 / Speed</span>
+                    <input type="number" name="rhythm-speed" min="0.1" max="10" step="any" value="1.0" inputmode="decimal" aria-describedby="rhythmSpeedHint" />
+                  </label>
+                  <p id="rhythmSpeedHint" class="hint">流速越高，时间线移动越快，音符间距越大。仅影响底栏，不改变 BPM 节拍时间或谱面播放速度。</p>
+                </div>
+                <p id="rhythmOutput" class="hint" role="status"></p>
+              </div>
+            </section>
+            <section class="settings-stack" id="category-debug" data-settings="debug" aria-labelledby="category-heading-debug">
+              <h3 id="category-heading-debug">调试</h3>
+              <div class="card option-group glass fluent-glass">
+                <h2>调试选项</h2>
+                <div class="row"><span id="label-chart-debug">调试信息</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-chart-debug" name="chart-debug" /><i></i></label></div>
+                <div class="row"><span id="label-ui-above-ba">噪域Block Area（UI 显示在噪域之上）</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-ui-above-ba" name="ui-above-ba" /><i></i></label></div>
+              </div>
+            </section>
+          </div>
         </div>
-        <div class="row"><span>显示结算画面</span><label class="switch"><input type="checkbox" name="result" /><i></i></label></div>
-        <div class="row"><span>显示加载动画</span><label class="switch"><input type="checkbox" name="load" /><i></i></label></div>
-        <div class="row"><span>谱面插画作背景</span><label class="switch"><input type="checkbox" name="background" /><i></i></label></div>
-        <div class="row"><span>水平镜像</span><label class="switch"><input type="checkbox" name="flid-x" /><i></i></label></div>
-        <div class="row"><span>FXAA</span><label class="switch"><input type="checkbox" name="fxaa" /><i></i></label></div>
-        <div class="row"><span>关闭粒子</span><label class="switch"><input type="checkbox" name="no-particle" /><i></i></label></div>
-        <div class="row"><span>关闭背景特效</span><label class="switch"><input type="checkbox" name="no-effect" /><i></i></label></div>
-        <div class="row"><span>关闭双押提示线</span><label class="switch"><input type="checkbox" name="no-double-hint" /><i></i></label></div>
-        <div class="row"><span>Aggressive</span><label class="switch"><input type="checkbox" name="aggressive" /><i></i></label></div>
-        <div class="row"><span>手序拆分</span><label class="switch"><input type="checkbox" name="hand-split" /><i></i></label></div>
-        <div class="row"><span>进度条</span><label class="switch"><input type="checkbox" name="bar" /><i></i></label></div>
-        <div class="row"><span>目标分数</span><label class="switch"><input type="checkbox" name="score-aim" /><i></i></label></div>
-        <div class="row"><span>噪域Block Area（UI 显示在噪域之上）</span><label class="switch"><input type="checkbox" name="ui-above-ba" /><i></i></label></div>
-        <div class="row"><span>调试信息</span><label class="switch"><input type="checkbox" name="chart-debug" /><i></i></label></div>
-
-        <h2>玩家信息与 UI</h2>
-        <div class="grid">
-          <label class="field"><span>Combo 文本</span><input type="text" name="combo" value="AUTOPLAY" /></label>
-          <label class="field"><span>水印</span><input type="text" name="watermark" placeholder="可留空" /></label>
-          <label class="field"><span>显示 UI（逗号分隔 / all / none）</span><input type="text" name="ui" placeholder="all" /></label>
-          <label class="field"><span>隐藏 UI（在显示之后应用）</span><input type="text" name="hide-ui" placeholder="pb,pause" /></label>
-        </div>
-        <div class="grid">
-          <label class="field"><span>头像图片</span><input type="file" name="avatar" accept="image/*" class="file-input" /></label>
-          <label class="field"><span>资源包 (.zip)</span><input type="file" name="respack" accept=".zip" class="file-input" /></label>
-        </div>
-
-        <h2>音频</h2>
-        <div class="grid">
-          <label class="field"><span>采样率</span><input type="number" name="target-audio" value="48000" step="1000" /></label>
-          <label class="field"><span>音频格式</span>
-            <select name="audio-format"><option>flac</option><option>aac</option><option>opus</option><option>mp3</option><option>wav</option></select>
-          </label>
-          <label class="field"><span>位深</span>
-            <select name="audio-bit"><option value="">默认</option><option>16</option><option>24</option><option>32</option></select>
-          </label>
-          <label class="field"><span>音频延迟帧</span><input type="number" name="audio-delay-frames" value="0" /></label>
-          <label class="field"><span>音乐音量</span><input type="number" name="volume-music" value="1.0" min="0" max="1" step="0.05" /></label>
-          <label class="field"><span>音效音量</span><input type="number" name="volume-sfx" value="1.0" min="0" max="1" step="0.05" /></label>
-        </div>
-
-        <h2>编码</h2>
-        <div class="grid">
-          <label class="field"><span>编码格式</span>
-            <select name="codec"><option>h264</option><option>hevc</option><option>av1</option></select>
-          </label>
-          <label class="field"><span>编码器</span>
-            <select name="encoder"><option>auto</option><option>nvenc</option><option>qsv</option><option>amf</option><option>vulkan</option><option>dx12</option><option>cpu</option></select>
-          </label>
-          <label class="field"><span>预设</span>
-            <select name="preset"><option>medium</option><option>veryfast</option><option>fast</option><option>slow</option><option>veryslow</option></select>
-          </label>
-          <label class="field"><span>码率控制</span>
-            <select name="bitrate-control"><option>CRF</option><option>CBR</option></select>
-          </label>
-          <label class="field"><span>显式码率（覆盖 CRF）</span><input type="text" name="bitrate" placeholder="8000k" /></label>
-        </div>
-        <div class="row"><span>关闭硬件加速</span><label class="switch"><input type="checkbox" name="no-hw-accel" /><i></i></label></div>
-        <div class="row"><span>FFmpeg 多线程</span><label class="switch"><input type="checkbox" name="ffmpeg-thread" /><i></i></label></div>
-
-        <div class="actions">
-          <button class="btn" type="submit" id="submitBtn">开始渲染</button>
-          <span class="hint" id="formHint">谱面与资源包会上传到临时目录，渲染结束即删除</span>
+        <div class="render-actions" id="renderActions" inert>
+          <button class="btn" type="submit" id="submitBtn" disabled>开始渲染</button>
+          <p class="hint" id="formHint" role="status">谱面与资源包会上传到临时目录，渲染结束即删除。</p>
         </div>
       </form>
     </section>
@@ -455,7 +730,10 @@
         <div class="row"><span>版本</span><code id="svVersion">—</code></div>
         <div class="row"><span>资源目录</span><code id="svAssets" class="copyable">—</code></div>
         <div class="row"><span>连接</span><code id="svConn">—</code></div>
-        <div class="actions"><a class="btn ghost" href="/settings/token">修改访问令牌</a></div>
+        <div class="actions">
+          <a class="btn ghost" href="/settings/token">修改访问令牌</a>
+          <form method="post" action="/logout"><button class="btn ghost" type="submit">退出登录</button></form>
+        </div>
       </div>
     </section>
 
@@ -523,8 +801,6 @@ import { extractMainColor } from '/theme-color.js';
     if (hint) hint.textContent = '页面脚本错误：' + (e.message || e.error);
     console.error('[webui]', e.message || e.error);
   });
-  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || matchMedia('(pointer: coarse)').matches;
-  document.body.classList.add(isMobile ? 'is-mobile' : 'is-desktop');
 
   // ============ Theme (identical variables + storage keys as src/colorStore.ts) ============
   const DEFAULTS = { mainColor: '#39c8bb', bgColor: '#222222', subColor: '#938cbb' };
@@ -698,14 +974,120 @@ import { extractMainColor } from '/theme-color.js';
   document.querySelectorAll('.glass').forEach(attachGlass);
 
   // ============ Navigation ============
+  const pageContent = document.querySelector('.content');
   const views = document.querySelectorAll('.view');
   const navItems = document.querySelectorAll('.nav-item');
+  let visibleView = 'render';
   const showView = (name) => {
+    if (visibleView === name) return;
+    visibleView = name;
     views.forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
-    navItems.forEach((b) => b.classList.toggle('active', b.dataset.view === name));
+    navItems.forEach((button) => {
+      const active = button.dataset.view === name;
+      button.classList.toggle('active', active);
+      if (active) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
+    });
+    pageContent.scrollTop = 0;
     if (name === 'about') startSnow();
   };
   navItems.forEach((b) => b.addEventListener('click', () => showView(b.dataset.view)));
+
+  const categoryNav = $('categoryNav');
+  const categoryToggle = $('categoryToggle');
+  const categoryItems = $('categoryItems');
+  const settingsScroll = $('settingsScroll');
+  const categoryButtons = Array.from(categoryItems.querySelectorAll('[data-category]'));
+  const categoryPanels = categoryButtons.map(button => $(button.getAttribute('aria-controls')));
+  const desktopLayout = ['windows', 'desktop'].includes(document.documentElement.dataset.layout);
+  const wideViewport = matchMedia('(min-width: 664px)');
+  const workbenchActive = () => desktopLayout && wideViewport.matches;
+  const dots = categoryPanels.map((_, index) => {
+    const dot = document.createElement('span');
+    const ratio = index / (categoryPanels.length - 1);
+    dot.style.setProperty('--dot-top', `${ratio * 100}%`);
+    dot.style.setProperty('--dot-left', `${12 + 15 * Math.sin(ratio * Math.PI)}px`);
+    $('categoryDots').append(dot);
+    return dot;
+  });
+  let activeCategory = -1;
+  function markCategory(index) {
+    if (index === activeCategory) return;
+    activeCategory = index;
+    categoryPanels.forEach((panel, i) => {
+      const active = i === index;
+      panel.classList.toggle('active', active);
+      dots[i].classList.toggle('active', active);
+      if (active) categoryButtons[i].setAttribute('aria-current', 'location');
+      else categoryButtons[i].removeAttribute('aria-current');
+    });
+  }
+  function selectCategory(index) {
+    markCategory(index);
+    if (workbenchActive()) {
+      const top = settingsScroll.getBoundingClientRect().top;
+      settingsScroll.scrollTop += categoryPanels[index].getBoundingClientRect().top - top;
+    } else {
+      const button = categoryButtons[index];
+      const bounds = categoryItems.getBoundingClientRect();
+      const rect = button.getBoundingClientRect();
+      if (rect.left < bounds.left) categoryItems.scrollLeft += rect.left - bounds.left - 4;
+      else if (rect.right > bounds.right) categoryItems.scrollLeft += rect.right - bounds.right + 4;
+    }
+  }
+  function setWheelExpanded(expanded) {
+    categoryNav.classList.toggle('is-expanded', expanded);
+    categoryToggle.setAttribute('aria-expanded', String(expanded));
+    categoryToggle.setAttribute('aria-label', expanded ? '收起参数分类' : '展开参数分类');
+  }
+  categoryToggle.addEventListener('click', () => setWheelExpanded(!categoryNav.classList.contains('is-expanded')));
+  categoryButtons.forEach((button, index) => {
+    button.addEventListener('click', () => selectCategory(index));
+  });
+  document.addEventListener('pointerdown', event => {
+    if (!categoryNav.contains(event.target)) setWheelExpanded(false);
+  });
+  categoryNav.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && workbenchActive()) {
+      setWheelExpanded(false);
+      categoryToggle.focus();
+      return;
+    }
+    const keys = workbenchActive() ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight'];
+    const direction = keys.indexOf(event.key);
+    if (direction === -1) return;
+    event.preventDefault();
+    const index = (activeCategory + (direction ? 1 : -1) + categoryPanels.length) % categoryPanels.length;
+    selectCategory(index);
+    if (categoryNav.classList.contains('is-expanded') || !workbenchActive()) categoryButtons[index].focus({ preventScroll: true });
+  });
+  let wheelTravel = 0;
+  let lastWheel = -Infinity;
+  categoryNav.addEventListener('wheel', event => {
+    if (!workbenchActive() || event.ctrlKey) return;
+    event.preventDefault();
+    const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? settingsScroll.clientHeight : 1);
+    if (event.timeStamp - lastWheel > 160 || Math.sign(delta) !== Math.sign(wheelTravel)) wheelTravel = 0;
+    lastWheel = event.timeStamp;
+    wheelTravel += delta;
+    if (Math.abs(wheelTravel) < 72) return;
+    const index = (activeCategory + Math.sign(wheelTravel) + categoryPanels.length) % categoryPanels.length;
+    wheelTravel = 0;
+    selectCategory(index);
+  }, { passive: false });
+  settingsScroll.addEventListener('scroll', () => {
+    if (!workbenchActive() || visibleView !== 'render') return;
+    const top = settingsScroll.getBoundingClientRect().top;
+    const next = categoryPanels.findLastIndex(panel => panel.getBoundingClientRect().top <= top + 34);
+    markCategory(Math.max(0, next));
+  }, { passive: true });
+  wideViewport.addEventListener('change', () => {
+    setWheelExpanded(false);
+    settingsScroll.tabIndex = workbenchActive() ? 0 : -1;
+    if (visibleView === 'render') selectCategory(activeCategory);
+  });
+  settingsScroll.tabIndex = workbenchActive() ? 0 : -1;
+  markCategory(0);
 
   // ============ Server status / jobs ============
   let ws = null;
@@ -805,43 +1187,72 @@ import { extractMainColor } from '/theme-color.js';
   const drop = $('drop');
   const fileLabel = $('fileLabel');
   const form = $('form');
+  const submitBtn = $('submitBtn');
+  const formHint = $('formHint');
   const rhythmKeys = ['rhythm-analysis', 'rhythm-tap', 'rhythm-drag', 'rhythm-hold', 'rhythm-flick'];
   const rhythmSpeedInput = form.elements.namedItem('rhythm-speed');
+  const chartDim = $('chartDim');
+  chartDim.addEventListener('input', () => { $('chartDimValue').value = chartDim.value + '%'; });
+  if (!desktopLayout) $('chartHint').textContent = '点按上方区域上传谱面。';
   function updateRhythmOptions() {
     const enabled = form.elements.namedItem('rhythm-analysis').checked;
     $('rhythmOptions').hidden = !enabled;
+    rhythmSpeedInput.disabled = !enabled;
+    rhythmSpeedInput.required = enabled;
     $('rhythmEmpty').hidden = rhythmKeys.slice(1).some(key => form.elements.namedItem(key).checked);
     const [width, height] = form.elements.namedItem('resolution').value.split(/x/i).map(Number);
     const strip = enabled ? Math.round(width / 20) * 2 : 0;
-    $('rhythmOutput').textContent = `视频输出：${width} × ${height + strip}` + (enabled
+    $('rhythmOutput').textContent = width && height ? `视频输出：${width} × ${height + strip}` + (enabled
       ? `；谱面画面：${width} × ${height}；底栏：${strip}px（宽度的 1/10，取最近偶数）。`
-      : '');
+      : '') : '';
   }
   [...rhythmKeys, 'resolution'].forEach(key => form.elements.namedItem(key).addEventListener('change', updateRhythmOptions));
   updateRhythmOptions();
-  fileInput.addEventListener('change', () => {
+  function updateSelectedFile() {
     const f = fileInput.files[0];
+    drop.classList.toggle('has-chart', Boolean(f));
     fileLabel.textContent = f ? `${f.name} · ${(f.size / 1048576).toFixed(1)} MB` : '.pez / .zip / .pgr / .rpe';
-  });
+  }
+  fileInput.addEventListener('change', updateSelectedFile);
   ['dragenter', 'dragover'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.add('over'); }));
   ['dragleave', 'drop'].forEach((t) => drop.addEventListener(t, (e) => { e.preventDefault(); drop.classList.remove('over'); }));
   drop.addEventListener('drop', (e) => {
     if (e.dataTransfer.files.length) {
-      fileInput.files = e.dataTransfer.files;
-      fileInput.dispatchEvent(new Event('change'));
+      // The picker accepts a single chart. Keep drag and drop consistent.
+      const files = new DataTransfer();
+      files.items.add(e.dataTransfer.files[0]);
+      fileInput.files = files.files;
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
     }
   });
 
-  $('form').addEventListener('submit', async (e) => {
+  // Revealing the first invalid field in the compact layout lets native browser
+  // validation focus it even when the user was viewing a different category.
+  let reportingInvalidControl = false;
+  form.addEventListener('invalid', event => {
+    if (reportingInvalidControl) return;
+    reportingInvalidControl = true;
+    queueMicrotask(() => { reportingInvalidControl = false; });
+    const panel = event.target.closest('[data-settings]');
+    if (panel) selectCategory(categoryPanels.indexOf(panel));
+    formHint.textContent = '请检查标记的渲染参数。';
+  }, true);
+
+  let uploading = false;
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    if (!fileInput.files.length) { $('formHint').textContent = '请先选择谱面文件'; return; }
-    const rhythmSpeed = Number(rhythmSpeedInput.value);
-    if (!rhythmSpeedInput.value.trim() || !Number.isFinite(rhythmSpeed) || rhythmSpeed < 0.1 || rhythmSpeed > 10) {
-      $('formHint').textContent = '请输入 0.1 到 10 之间的流速。';
+    if (uploading) return;
+    if (!window.renderOptionsReady?.()) {
+      formHint.textContent = '等待服务器检测编码能力，或选择可用的输出设置';
       return;
     }
-
-    const body = new FormData($('form'));
+    if (!fileInput.files.length) {
+      formHint.textContent = '请先选择谱面文件';
+      fileInput.focus();
+      return;
+    }
+    const rhythmSpeed = rhythmSpeedInput.disabled ? 1 : rhythmSpeedInput.valueAsNumber;
+    const body = new FormData(form);
     // Unchecked checkboxes are absent from FormData. Send explicit values so
     // disabling Tap/Hold overrides their compatibility defaults on the server.
     for (const key of rhythmKeys) body.set(key, form.elements.namedItem(key).checked ? 'true' : 'false');
@@ -853,24 +1264,32 @@ import { extractMainColor } from '/theme-color.js';
       if (value instanceof File && value.size === 0) body.delete(key);
     }
 
-    const btn = $('submitBtn');
-    btn.disabled = true;
-    $('formHint').textContent = '上传中…';
+    uploading = true;
+    form.setAttribute('aria-busy', 'true');
+    submitBtn.disabled = true;
+    formHint.textContent = '上传中…';
     try {
       const r = await fetch('/api/render', { method: 'POST', body });
+      if (r.status === 401) {
+        location.replace('/login');
+        return;
+      }
       if (!r.ok) throw new Error(await r.text());
       const data = await r.json();
-      $('formHint').textContent = '已提交：' + data.id;
+      formHint.textContent = '已提交：' + data.id;
       fileInput.value = '';
-      fileLabel.textContent = '.pez / .zip / .pgr / .rpe';
+      updateSelectedFile();
       showView('tasks');
       refreshJobs();
     } catch (err) {
-      $('formHint').textContent = '提交失败：' + err.message;
+      formHint.textContent = '提交失败：' + err.message;
     } finally {
-      btn.disabled = false;
+      uploading = false;
+      form.removeAttribute('aria-busy');
+      submitBtn.disabled = !window.renderOptionsReady?.();
     }
   });
+  $('renderActions').inert = false;
 
   // ============ About: snow canvas (port of the AboutView.vue effect) ============
   let snowStarted = false;

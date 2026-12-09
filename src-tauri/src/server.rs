@@ -55,6 +55,7 @@ use crate::{
 };
 
 const WEBUI: &str = include_str!("server_webui.html");
+const WEBUI_OPTIONS_JS: &str = include_str!("server_webui_options.js");
 /// The desktop stylesheet is served as-is so the WebUI shares the PC UI's glass
 /// classes, colour variables, scrollbars and transitions instead of re-implementing
 /// them. `include_str!` keeps the single-file server binary self-contained.
@@ -166,6 +167,7 @@ struct AppState {
     downloads: Arc<Semaphore>,
     stop: CancellationToken,
     assets: PathBuf,
+    capabilities: Arc<tokio::sync::OnceCell<Result<Capabilities, ()>>>,
     server_id: String,
 }
 
@@ -189,6 +191,7 @@ impl AppState {
             downloads: Arc::new(Semaphore::new(MAX_DOWNLOADS)),
             stop,
             assets,
+            capabilities: Arc::default(),
             server_id: format!(
                 "{}-{}-{}",
                 std::process::id(),
@@ -385,6 +388,8 @@ fn build_app(state: &AppState, auth: &Auth) -> Router {
         .route("/webui.css", get(webui_css))
         .route("/theme-color.js", get(theme_color_js))
         .route("/phi-tklogo.png", get(logo))
+        .route("/webui-options.js", get(webui_options_js))
+        .route("/api/capabilities", get(capabilities))
         .route("/api/status", get(status))
         .route("/api/jobs", get(list_jobs))
         .route(
@@ -653,6 +658,53 @@ async fn webui_css() -> impl IntoResponse {
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
         WEBUI_CSS,
     )
+}
+
+async fn webui_options_js() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        WEBUI_OPTIONS_JS,
+    )
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Capabilities {
+    encoders: HashMap<String, Vec<String>>,
+    sample_counts: Vec<u32>,
+}
+
+async fn capabilities(State(state): State<AppState>) -> Response {
+    // Share discovery between browser tabs. The operation has no user-supplied
+    // arguments, and the resulting probe is stable for this server process.
+    let result = state
+        .capabilities
+        .get_or_init(|| async {
+            tokio::task::spawn_blocking(|| -> anyhow::Result<Capabilities> {
+                Ok(Capabilities {
+                    encoders: crate::render::webui_encoder_availability()?,
+                    sample_counts: crate::gpu_info::query()
+                        .map(|support| support.counts)
+                        .unwrap_or_else(|_| vec![1]),
+                })
+            })
+            .await
+            .map_err(|error| {
+                log::warn!("[server] capability worker stopped: {error}");
+            })?
+            .map_err(|error| {
+                log::warn!("[server] could not discover WebUI encoders: {error:#}");
+            })
+        })
+        .await;
+    match result {
+        Ok(options) => Json(options).into_response(),
+        Err(()) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "encoder capabilities unavailable",
+        )
+            .into_response(),
+    }
 }
 
 async fn logo() -> impl IntoResponse {

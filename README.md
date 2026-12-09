@@ -1,272 +1,115 @@
-# Phi TKC
-![Winamin最強! Winamin最高!](arts/phi-tklogo.png) 
+# Phi-TKC
 
-Phi-TKC 是一个基于 Tauri + Vue 3 的谱面渲染工具。Fork 自: [素 ink 的 Phi-TK](https://github.com/Winamin/Phi-TK)
-<!---Rust小螃蟹好可爱wwwwwwww Tauri何意味神秘图标--->
+![Phi-TKC 标志](arts/phi-tklogo.png)
 
-## 下载 / Download
+**将 Phigros 谱面渲染成视频。** 导入谱面后即可预览，调整画面、音频和编码设置，再导出玩法录像、节奏解析视频或用于剪辑的素材。可以在本机操作，也可以让另一台电脑完成渲染。
 
-<div style="transform: scale(1.7);transform-origin: 0 20%;">
+[![下载 Phi-TKC](https://img.shields.io/badge/Download-Latest_Release-blue?style=for-the-badge)](https://github.com/CMDBookDevelope/Phi-TKC/releases/latest)
 
-[![Download](https://img.shields.io/badge/Download-Latest_Release-blue?style=for-the-badge)](https://github.com/CMDBookDevelope/Phi-TKC/releases)
+[中文使用手册](https://cmdbookdevelope.github.io/phi-tkc/) · [版本变更](https://cmdbookdevelope.github.io/phi-tkc/#/changelog) · [功能亮点](#功能亮点) · [快速开始](#快速开始) · [远程渲染](#远程渲染) · [命令行](#命令行) · [源码构建](#源码构建)
 
+## 功能亮点
 
-</div>
+- **谱面预览与批量渲染**。导入 `.pez` 等谱面包，预览后可保存渲染预设、提交任务并查看进度。兼容含小数 `linkgroup` 的 RPE 谱面，也能渲染噪域（`blockAreaList`）和受支持的谱面着色器。
+- **桌面与 iPad 工作台**。窗口足够宽时，可用分类转轮切换渲染设置，同时查看谱面封面和信息。支持鼠标滚轮、键盘或触摸操作，窄屏使用紧凑布局。
+- **玩法画面与节奏解析**。可调整流速、音符大小、手序拆分、噪域与游戏 UI 的叠放顺序。节奏解析可在输出画面下方添加同步时间线，显示 BPM、节拍线和所选音符类型。没有 BPM 列表时可尝试从音频估算，时间线流速可独立调整。
+- **视频与音频导出**。可选 H.264、HEVC、AV1 和 ProRes MOV。HDR 支持 Rec.2100 PQ / HLG 及分层亮度设置，也可使用带 Alpha 的 ProRes 配置导出透明素材。桌面提供 CRF / CBR 和 WAV / FLAC 等音频选项。8K、HDR、Alpha 和硬件编码各有平台、驱动及设备限制。
+- **图形与编码加速**。桌面可使用 Vulkan 渲染。Windows 和 Linux 上的 Vulkan ProRes 编码取决于 FFmpeg、驱动和设备探测结果，Apple 平台使用原生媒体管线。桌面可运行 `Phi-TKC --encoder-diagnostics` 查看本机编码能力。
+- **本地渲染与诊断**。受支持的移动设备可使用本机原生渲染或连接远程渲染器，并通过系统相册或分享功能处理导出结果。桌面会保存应用设置，桌面和移动端均提供本机崩溃诊断。移动端可分享最近一次崩溃的日志。
+- **无头与远程渲染**。在 Linux 无图形会话环境中也可以通过 CLI 渲染。桌面 HTTP 服务提供 WebUI，浏览器可配置任务、查看进度、在线预览及下载成片。
 
+## 快速开始
 
-<small>*部分代码由AI编写/修改*</small>
+1. 从发布页选择与系统和架构匹配的版本。桌面 CI 提供 Windows x64、Linux x64 和 Apple Silicon macOS 构建。移动 CI 提供 Android arm64 APK 和需要自行签名的 iOS / iPadOS IPA。每个版本的实际产物以发布页为准。
+2. 启动 Phi-TKC，导入谱面包并核对谱面信息。
+3. 在渲染设置中选择画幅、帧率和画面效果。可先预览谱面，再提交渲染。
+4. 在任务页查看进度。完成后打开本机文件或下载远程结果。
 
-## Phi-TKC 功能特性
+常规诊断日志默认关闭。需要排查故障时，可在设置中管理日志。移动端启动时若检测到上一次崩溃，也可从提示中导出诊断日志。
 
-- 支持WAV无损音频
-- CRF码率控制
-- 铺面揭秘功能
-- 跨平台支持（Windows、Linux、macOS）
-- 现代化的用户界面，基于 Vue 3 + Vuetify 3
-- 支持Vulkan加速渲染
-- 手序分配AI引擎
-- 支持纯无头渲染，CLI支持完善
+## 远程渲染
 
-### 通用要求
-- Rust 1.77.2+（Tauri 2 的最低版本）
-
-## 系统要求
-
-### 通用要求
-- Node.js 20.19+（CI 使用 22）
-- Rust 1.77.2+（Tauri 2 的最低版本）
-- pnpm
-
-### 平台特定要求
-- **Windows**: Windows 10+ 
-- **Linux**: 支持现代桌面发行版
-- **macOS**: macOS 10.15+
-
-## 编译步骤
-
-### 1. 安装依赖
-
-#### 安装 Node.js
-从 [Node.js 官网](https://nodejs.org/ "棍母") 下载并安装 Node.js 20.19 或更高版本（CI 使用 22）。
-
-#### 安装 Rust
-从 [Rust 官网](https://rustup.rs/ "棍母") 下载并安装 Rust。
-
-#### 安装 pnpm
-```bash
-npm install -g pnpm
-```
-
-### 2. 克隆仓库
-```bash
-git clone https://github.com/CMDBookDevelope/Phi-TKC.git
-cd Phi-TKC
-```
-
-### 3. 安装项目依赖
-```bash
-pnpm install
-```
-
-## 编译构建
-
-### 开发模式
-```bash
-pnpm tauri dev
-```
-
-### 生产构建
-```bash
-pnpm tauri build
-```
-
-构建完成后，可执行文件将位于：
-- Windows: `src-tauri/target/release/Phi-TKC.exe`
-- Linux: `src-tauri/target/release/Phi-TKC`
-- macOS: `src-tauri/target/release/bundle/macos/Phi-TKC.app/Contents/MacOS/Phi-TKC`
-
-## 使用说明
-
-1. 启动应用程序
-2. 通过界面导入 Phigros 谱面文件
-3. 配置渲染参数（音频质量、视频码率等）
-4. 开始渲染过程
-5. 导出渲染结果
-
-## CLI
-
-**command usage:**
-<!---
-```bash
-phi-tk-cli # or wrapper.sh \
---input your_chart.pez [required] \
---output output.mp4 # or .mov|.mkv... [optional] \
---resolution 1920x1440 # default [optional] \
---crf 20 # default [optional] \
---fps 30 # dafault [optional] \
---dark 30 # default Background picture brightness [optional] \
---load # default=off loading screen [optional] \
---finish # default=off result screen [optional] \
---assets # assets folder [optional] \
-```
---->
-
-### 自定义参数
-
-`-r/--resolution`、`-R/--result` 这类简写遵循「更常用的参数用小写、同类里次常用的用大写」：
-小写留给高频选项，大写留给同一字母的次要含义。
-
-| 参数 | 说明 | 可用值 | 默认值 |
-|------|--------|------|-----------|
-| `-i, --input` | 谱面文件路径 | FilePath | 必填 |
-| `-o, --output` | 输出视频路径 | FilePath | output.mp4 |
-| `-r, --resolution` | 输出分辨率（决定完整画幅） | 宽x高 | 1920x1440 |
-| `-c, --crf` | 渲染质量（CRF/QP） | 1-51 | 20 |
-| `-f, --fps` | 帧率 | 整数 | 30 |
-| `-d, --dim` | 背景压暗百分比 | 0-100 | 30 |
-| `-R, --result` | 显示结算界面（原 `--finish`） | 布尔 | false |
-| `-l, --load` | 显示加载界面 | 布尔 | false |
-| `--ending` | 结算画面时长（秒） | 浮点 | 有 `--result` 时 3 |
-| `-n, --name` | 玩家名 | 文本 | 空 |
-| `--rks` | 玩家 rks | 浮点 | 6.16 |
-| `--avatar` | 玩家头像路径 | FilePath | 无 |
-| `--combo` | Combo 文本 | 文本 | PHI-TK POWERED |
-| `-w, --watermark` | 水印文本 | 文本 | 空 |
-| `--ui` | 显示的 UI 元素（逗号分隔；未列出的隐藏） | score,combo,name,level,line,pb,pause / all / none | 全部 |
-| `--hide-ui` | 隐藏的 UI 元素（在 `--ui` 之后应用） | 同上 | 无 |
-| `--bar` | 显示进度条 | 布尔 | false |
-| `--score-aim` | 显示目标分数 | 布尔 | false |
-| `--ui-above-ba` | UI 显示在噪域（blockAreaList）之上 | 布尔 | false |
-| `--chart-debug` | 显示谱面调试信息 | 布尔 | false |
-| `--flid-x` | 水平镜像谱面 | 布尔 | false |
-| `--chart-ratio` | 谱面缩放 | 浮点 | 1.0 |
-| `--background` | 显示谱面插画背景 | 布尔 | false |
-| `--respack` | 资源包路径 | DirectoryPath | 无 |
-| `-s, --speed` | 谱面流速倍率 | 浮点 | 1.0 |
-| `--note-scale` | 音符缩放 | 浮点 | 1.0 |
-| `--volume-music` | 音乐音量 | 0-1 | 1.0 |
-| `--volume-sfx` | 音效音量 | 0-1 | 1.0 |
-| `--fxaa` | 开启 FXAA | 布尔 | false |
-| `--no-particle` | 关闭粒子效果 | 布尔 | false |
-| `--no-effect` | 关闭背景特效 | 布尔 | false |
-| `--no-double-hint` | 关闭双押提示线 | 布尔 | false |
-| `--aggressive` | Aggressive 模式 | 布尔 | false |
-| `--hand-split` | 手序拆分 | 布尔 | false |
-| `--sample-count` | MSAA 采样数 | 1 / 2 / 4 / 8 … | 4 |
-| `--codec` | 视频编码 | h264 / hevc / av1 | h264 |
-| `-e, --encoder` | 编码器 | auto / nvenc / qsv / amf / vulkan / dx12 / cpu | auto |
-| `-p, --preset` | FFmpeg 预设 | veryfast…veryslow | medium |
-| `--format` | 封装格式 | mp4 / mov | mp4 |
-| `--bitrate-control` | 码率控制 | CRF / CBR | CRF |
-| `-b, --bitrate` | 显式码率（覆盖 `--crf`） | 如 8000k | 无 |
-| `--no-hw-accel` | 关闭硬件加速 | 布尔 | false |
-| `--ffmpeg-thread` | FFmpeg 多线程 | 布尔 | false |
-| `--target-audio` | 音频采样率 | 整数 | 48000 |
-| `--audio-format` | 音频格式 | flac / aac / opus … | flac |
-| `--audio-bit` | 音频位深 | 16 / 24 / 32 | 无 |
-| `--audio-delay-frames` | 音频延迟（帧） | 整数 | 0 |
-| `--assets` | 资源文件位置 | DirectoryPath | 自动探测（旧版安装位置为 /usr/lib/ptkc-assets） |
-
-### 常用示例
+在桌面应用的「设置 → 渲染服务器」启动服务，也可以通过命令行启动。
 
 ```bash
-# 1080p60，显示结算界面
-Phi-TKC -i song.pez -o song.mp4 -r 1920x1080 -f 60 -R
-
-# 只保留分数和连击，隐藏其余 UI，压暗 50%
-Phi-TKC -i song.pez --dim 50 --ui score,combo
-
-# 指定玩家信息与手序拆分，走 NVENC
-Phi-TKC -i song.pez -n "Winamin" --rks 16.2 --hand-split -e nvenc -p slow
-
-# 无硬件加速，CBR 8Mbps
-Phi-TKC -i song.pez --no-hw-accel --bitrate-control CBR -b 8000k
-
-# 不显示加载动画、显示结算 5 秒
-Phi-TKC -i song.pez --result --ending 5
-```
-
-~~*摆烂了。。。申请查看[源代码](src-tauri/src/render.rs "1939工作室快让美芬死一死。")*~~
-
-### 运行
-```bash
-./Phi-TKC #后面添加渲染变量
-```
-
-> **一个进程只渲染一个任务。** CLI 没有内置队列，跑完即退出；
-> 要并行渲染多个谱面就启动多个 `Phi-TKC` / `phi-tk-cli` 进程（`&`、`xargs -P` 等）。
-> `preview` 是 GUI 预览按钮的内部子命令，不是 CLI 功能。
-
-## 远程渲染服务器
-
-在电脑上启动 HTTP 服务，手机（Android/iOS）或同一局域网的浏览器就能上传谱面、查看进度并下载成片。
-电脑端也可以直接在「设置 → 渲染服务器」里点「启动服务器」。
-
-```bash
-# 默认只监听本机，启动日志会显示生成的令牌
+# 默认监听本机，启动日志会显示生成的令牌
 Phi-TKC server
 
-# 在局域网内开放服务
+# 在可信局域网开放服务
 Phi-TKC server --host 0.0.0.0 --port 6787
 ```
 
-可用环境变量 `PHI_TKC_SERVER_TOKEN` 或电脑端「设置 → 渲染服务器」指定令牌，须为 8–256 个不含空格的可打印 ASCII 字符。
-留空时生成 16 位随机令牌并写入启动日志。登录后可在 WebUI「设置 → 服务器」修改本次运行的令牌，其他浏览器会话会失效。
-浏览器打开 `http://<电脑IP>:6787/` 后在登录页输入令牌；
-手机 App 在「设置 → 远程渲染器」填写地址和同一令牌，退出 App 后需重新输入。令牌不会保存在浏览器 URL、
-下载链接或 App 配置中。普通 HTTP 不加密，仅用于可信网络；跨网请使用 HTTPS 反向代理或 VPN，不建议直接暴露到公网。
+同一局域网的浏览器打开 `http://<电脑IP>:6787/`，在登录页输入访问令牌。移动 App 可在「设置 → 远程渲染器」填写相同的地址和令牌，退出 App 后需重新输入。
 
-| 地址 | 用途 |
-|------|------|
-| `GET /` | 浏览器渲染界面，按需跳转 `/login` |
-| `GET /render`（WebSocket） | 网页任务与进度推送 |
+WebUI 在 Windows 浏览器使用桌面布局，在 Android 浏览器使用适合触控的布局，并随窗口宽度调整。可在网页选择输出、游戏 UI、画面效果和节奏解析等参数，提交前可用的编码选项以服务端检测结果为准。
+
+自定义令牌可通过 `PHI_TKC_SERVER_TOKEN` 或桌面应用的服务器设置指定，须为 8–256 个不含空格的可打印 ASCII 字符。留空时会生成 16 位随机令牌并写入启动日志。可在 WebUI 的「设置 → 服务器」修改本次运行的令牌，修改后其他浏览器会话会失效。普通 HTTP 仅适合可信网络，跨网络访问请使用 VPN 或 HTTPS 反向代理。
+
+### HTTP API
+
+API 客户端使用 `Authorization: Bearer <令牌>`，浏览器使用登录会话。
+
+| 路由 | 用途 |
+| --- | --- |
+| `GET /` | WebUI，必要时跳转 `/login` |
+| `GET /render`（WebSocket） | WebUI 任务进度推送 |
 | `GET /api/status` | 服务端状态 |
-| `GET /api/jobs` | 任务列表 |
-| `POST /api/render` | `multipart/form-data` 上传并提交渲染 |
-| `GET /api/jobs/{id}` | 单个任务状态 |
-| `GET /api/jobs/{id}/download` | 下载渲染结果 |
+| `GET /api/capabilities` | 服务端渲染与编码能力 |
+| `GET /api/jobs` | 查询任务列表 |
+| `POST /api/render` | 通过 `multipart/form-data` 上传并提交渲染 |
+| `GET /api/jobs/{id}` | 查询单个任务 |
+| `GET /api/jobs/{id}/download` | 下载成片 |
 | `POST /api/jobs/{id}/cancel` | 取消任务 |
 
-API 客户端发送 `Authorization: Bearer <令牌>`，浏览器使用登录会话。服务同时运行一个渲染任务，
-最多接纳两个上传或待处理任务，忙时返回 `503`。单次上传合计不超过 256 MiB，谱面 ZIP 不超过 128 MiB。
-完成结果最多保留一小时，并可能因 12 条任务上限或 2 GiB 结果配额而提前回收；请及时下载。停止服务会清理本次临时文件。
-远程上传的背景视频限独立 MP4/MOV、WebM/MKV 文件，不接受播放列表或用户上传的自定义 GPU 着色器。
+服务每次运行一个渲染任务，最多接纳两个上传或待处理任务，忙时返回 `503`。单次上传合计不超过 256 MiB，谱面 ZIP 不超过 128 MiB。成片最多保留一小时，也可能因 12 条任务上限或 2 GiB 结果配额提前回收。停止服务会清理本次临时文件。
 
-## 项目结构
+远程背景视频限独立 MP4/MOV 或 WebM/MKV 文件。远程任务拒绝播放列表和用户上传的自定义 GPU 着色器。
 
-``` tree
-Phi-TKC/
-├── src/                    # Vue 前端源码
-│   ├── components/         # Vue 组件
-│   ├── router/            # 路由配置
-│   └── assets/            # 静态资源
-├── src-tauri/             # Tauri 后端源码
-│   ├── src/               # Rust 源码
-│   ├── assets/            # 应用资源
-│   └── icons/             # 应用图标
-└── arts/                  # 文档图片
+## 命令行
+
+带 `-i` 参数直接运行桌面程序即可进入无头渲染。每个进程处理一个任务，批量自动化可由外部脚本调度进程。运行 `Phi-TKC --help` 可查看当前构建的完整选项。
+
+```bash
+# 输出 1080p60 视频，保留结算界面
+Phi-TKC -i song.pez -o song.mp4 -r 1920x1080 -f 60 --result
+
+# 只显示分数和连击，背景压暗 50%
+Phi-TKC -i song.pez --dim 50 --ui score,combo
+
+# 追加节奏解析底栏，解析 Tap 和 Hold
+Phi-TKC -i song.pez --rhythm-analysis --rhythm-notes tap,hold
+
+# 使用 CPU 编码，固定码率 8 Mbps
+Phi-TKC -i song.pez -e cpu --no-hw-accel --bitrate-control CBR -b 8000k
 ```
 
-## 致谢 / Acknowledgements
+| 用途 | 常用选项 |
+| --- | --- |
+| 输入与输出 | `-i/--input` 必填，`-o/--output` 默认 `output.mp4` |
+| 画幅与质量 | `-r/--resolution` 默认 `1920x1440`，`-f/--fps` 默认 `30`，`-c/--crf` 默认 `20` |
+| 场景与 HUD | `--load`、`-R/--result`、`--ending`、`--ui`、`--hide-ui`、`--ui-above-ba` |
+| 播放和节奏 | `-s/--speed`、`--hand-split`、`--rhythm-analysis`、`--rhythm-auto-bpm`、`--rhythm-notes`、`--rhythm-speed` |
+| 编码与音频 | `--codec`、`-e/--encoder`、`--format`、`--bitrate-control`、`--audio-format`、`--target-audio` |
 
-- **噪域（`blockAreaList`）数据模型与事件求值**移植自 [Ameiro-sudo/Phi-TK](https://github.com/Ameiro-sudo/Phi-TK) 的 `noise-build` 分支
-  （`block.rs` / `block_timeline.rs`）。感谢该 fork 的修改者（仓库作者及其贡献者）对 Phigros 9th-chapter 噪域、
-  区块遮挡与触摸判定所做的逆向分析与实现工作。
-- **噪域渲染**参考 [ziheng18/block-area-edit](https://github.com/ziheng18/block-area-edit)（GPL-3.0-only）的「实机贴合」模型：
-  可见区域 = 普通块覆盖 **异或** 奇数个减算块覆盖，填充默认噪域红 `#FF5454`，生效 `0.72` / 未生效 `0.15` 不透明度。
-  原仓库是单文件 HTML/JS 编辑器，本仓库把其中的遮罩与配色语义用 Rust 重写为逐帧多边形细分（不含编辑器界面）。
+## 源码构建
 
-## 许可证
+Phi-TKC 使用 Vue 3、Vuetify 3 与 Tauri 2。CI 使用 Node.js 22、pnpm 和各目标平台指定的 Rust 工具链。请按目标平台安装 Tauri 系统依赖，并根据工作流设置 FFmpeg 静态库路径 `PRPR_AVC_LIBS`。
 
-本项目采用 GNU v3.0 开源许可证，详见 LICENSE 文件。
+[桌面 CI](.github/workflows/desktop.yml) · [移动 CI](.github/workflows/mobile.yml) · [Tauri 环境要求](https://v2.tauri.app/start/prerequisites/)
 
-## 相关链接
-*请给这些仓库点一个免费的Star✨!*
+```bash
+git clone https://github.com/CMDBookDevelope/Phi-TKC.git
+cd Phi-TKC
+pnpm install --frozen-lockfile
+pnpm type-check
+pnpm tauri dev
+pnpm tauri build
+```
 
-- [Phi-TK](https://github.com/Winamin/Phi-TK "🐲")
-- [Phi-TK CLI](https://github.com/CMDBookDevelope/Phi-TK-cli "🐲")
-- [Phi-TK-render-lib](https://github.com/Winamin/Phi-TK-render-lib "龍龍龍")
-- [Phi-TKC-render-lib (CNMDBook Ver.)](https://github.com/CMDBookDevelope/Phi-TKC-render-lib "🥬")
-- [Macroquad CNMDBookVer.](https://github.com/CMDBookDevelope/prpr-macroquad "FULL HEADLESS SUPPORT.")
-- [Miniquad CNMDBookVer.](https://github.com/CMDBookDevelope "HEADLESS nb")
-- [Tauri](https://tauri.app/ "😱")
+Vue 前端位于 `src/`，Rust 入口和渲染服务位于 `src-tauri/src/`，打包和平台验证脚本位于 `scripts/`。
+
+## 致谢与许可
+
+- Phi-TKC 分叉自 [Winamin/Phi-TK](https://github.com/Winamin/Phi-TK)。独立无头命令行和渲染核心分别维护在 [Phi-TK-cli](https://github.com/CMDBookDevelope/Phi-TK-cli) 和 [Phi-TKC-render-lib](https://github.com/CMDBookDevelope/Phi-TKC-render-lib)。图形框架见 [prpr-macroquad](https://github.com/CMDBookDevelope/prpr-macroquad) 和 [prpr-miniquad](https://github.com/CMDBookDevelope/prpr-miniquad)。
+- 噪域数据模型与事件求值移植自 [Ameiro-sudo/Phi-TK 的 `noise-build` 分支](https://github.com/Ameiro-sudo/Phi-TK/tree/noise-build)。噪域遮罩与配色参考 [ziheng18/block-area-edit](https://github.com/ziheng18/block-area-edit)。
+- 本项目采用 GNU GPL v3，详见 [LICENSE](LICENSE)。部分代码由 AI 辅助编写或修改。

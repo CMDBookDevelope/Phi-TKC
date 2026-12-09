@@ -280,6 +280,11 @@ fn query_encoder_availability(
     Ok(support)
 }
 
+/// The embedded render form currently submits SDR output options only.
+pub(crate) fn webui_encoder_availability() -> Result<std::collections::HashMap<String, Vec<String>>> {
+    query_encoder_availability(ExportColorSpace::parse("rec709"))
+}
+
 fn software_encoders(codec: &str) -> &'static [&'static str] {
     match codec {
         "h264" => &["libx264"],
