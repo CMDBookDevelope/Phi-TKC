@@ -152,7 +152,7 @@ import * as dialog from '@tauri-apps/plugin-dialog';
 import { isIpad, isMobile } from './platform';
 import { getSetting } from './settingsStore';
 import { configuredRemoteBase, remoteAccessToken } from './renderServerConnection';
-import { renderStepIndex } from './appState';
+import { renderStepIndex, renderWorkbenchActive } from './appState';
 
 const mobile = isMobile();
 const ipad = isIpad();
@@ -186,12 +186,18 @@ const steps = ['choose', 'config', 'options', 'render'];
 const stepIndex = ref(1),
   step = computed(() => steps[stepIndex.value - 1]);
 watch(stepIndex, (index) => { renderStepIndex.value = index > 1 ? index - 2 : null; }, { immediate: true });
-onUnmounted(() => { renderStepIndex.value = null; });
+onUnmounted(() => {
+  renderStepIndex.value = null;
+  renderWorkbenchActive.value = false;
+});
 
 const workbenchActive = computed(() => workbenchEnabled.value && step.value === 'options');
 const chartConfigActive = computed(() => step.value === 'config' || workbenchActive.value);
 const wheelExpanded = ref(false);
-watch(workbenchActive, (active) => { if (!active) wheelExpanded.value = false; });
+watch(workbenchActive, (active) => {
+  renderWorkbenchActive.value = active;
+  if (!active) wheelExpanded.value = false;
+}, { immediate: true });
 
 const chartInfo = ref<ChartInfo>();
 const pstBackgroundDim = ref(0);

@@ -176,7 +176,7 @@ onUnmounted(() => {
     @pointerenter="onPointerEnter" @pointerleave="hovered = false"
     @focusin="onFocusIn" @focusout="onFocusOut" @keydown="onKeydown" @wheel="onWheel">
     <div class="category-wheel__blur" aria-hidden="true" />
-    <div class="category-wheel__arc" aria-hidden="true" />
+    <div class="category-wheel__arc blur-glass" aria-hidden="true" />
     <button ref="toggle" type="button" class="category-wheel__toggle"
       :aria-label="`${expanded ? collapseLabel : expandLabel} · ${selectedLabel}`"
       :aria-expanded="expanded" :aria-controls="`${controls}-wheel-items`" @click="toggleExpanded">

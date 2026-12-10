@@ -28,7 +28,7 @@ import RenderSteps from './components/RenderSteps.vue';
 import MobileCrashAlert from './components/MobileCrashAlert.vue';
 
 import { mainColor, bgColor, subColor } from './colorStore';
-import { routeComponent, renderStepIndex } from './appState';
+import { routeComponent, renderStepIndex, renderWorkbenchActive } from './appState';
 import { loadMobileLoggingStatus } from './logging';
 import { isAndroid, isMobile } from './platform';
 import { API_BACKGROUND_URL, backgroundUrl, initializeBackground, refreshApiBackground, fixCurrentBackground } from './background';
@@ -65,6 +65,8 @@ updateMobileInsets();
 // The desktop rail is permanent, but Vuetify still honours `v-model`; starting closed
 // left the desktop app with no navigation at all (the app bar is mobile-only).
 const navOpen = ref(!mobile);
+// Keep the icons available without letting hover cover the wheel.
+const navRailLocked = computed(() => route.name === 'render' && renderWorkbenchActive.value);
 
 const navItems = [
   { key: 'render', icon: 'mdi-play-circle-outline', activeIcon: 'mdi-play-circle' },
@@ -213,7 +215,7 @@ watch([mainColor, bgColor, subColor], applyThemeColors, { immediate: true });
       width="250"
       :rail-width="64"
       rail
-      expand-on-hover
+      :expand-on-hover="!navRailLocked"
     >
       <div class="nav-logo">
         <img src="/phi-tklogo.png" alt="Phi-TKC" class="tklogo" />

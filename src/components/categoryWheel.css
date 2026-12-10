@@ -48,9 +48,8 @@
   inset-inline-start: calc(var(--wheel-center-x) - var(--wheel-radius));
   inline-size: calc(var(--wheel-radius) * 2);
   block-size: calc(var(--wheel-radius) * 2);
-  border: 1px solid rgba(var(--main-color-rgb), .32);
+  box-sizing: border-box;
   border-radius: 50%;
-  background: rgba(var(--bg-color-rgb), .15);
 }
 /* Concentric with the wheel. The mask mixes the filtered backdrop with
    progressively more of the original; its right edge is the center pill's. */
@@ -171,8 +170,6 @@
   max-inline-size: 200px;
   padding-inline: 11px;
   border-radius: var(--wheel-label-half);
-  border: 1px solid rgba(var(--main-color-rgb), .14);
-  background: rgba(var(--bg-color-rgb), .48);
   white-space: nowrap;
   text-align: center;
   overflow: hidden;
@@ -184,7 +181,6 @@
 }
 .is-current .category-wheel__item, .category-wheel__item:is(:hover, :focus-visible) { color: var(--main-color); }
 .is-current .category-wheel__label, .category-wheel__item:is(:hover, :focus-visible) .category-wheel__label {
-  background: rgba(var(--main-color-rgb), .21);
   border-color: rgba(var(--main-color-rgb), .44);
 }
 .category-wheel__item:focus-visible { outline: none; }
