@@ -61,6 +61,7 @@ pub struct RenderRequest {
 }
 
 pub fn run(request: RenderRequest, on_progress: impl Fn(crate::common::RenderProgress) + 'static) -> Result<crate::common::RenderStats> {
+    request.params.config.native_output_extension().map_err(anyhow::Error::msg)?;
     let output = crate::output_guard::OutputGuard::new(&request.output_path)?;
     let cancel = request.request_cancel.clone();
     let mut request = request;

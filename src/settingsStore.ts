@@ -14,6 +14,8 @@ interface Settings {
   serverPort: number;
   remoteRenderer: string;
   remoteConnected: boolean;
+  glassBlur: number;
+  glassTint: number;
   defaultRenderConfig: RenderConfig;
 }
 
@@ -22,7 +24,7 @@ type Changes = { [K in Key]?: Settings[K] | null };
 const keys: Key[] = [
   'locale', 'outputPath', 'mainColor', 'bgColor', 'subColor', 'customBackground',
   'autoColorOnRefresh', 'serverHost', 'serverPort', 'remoteRenderer', 'remoteConnected',
-  'defaultRenderConfig',
+  'glassBlur', 'glassTint', 'defaultRenderConfig',
 ];
 
 let desktop = false;
@@ -40,6 +42,11 @@ function legacyValue(key: Key): Settings[Key] | null {
     case 'serverPort': {
       const port = Number(value);
       return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : null;
+    }
+    case 'glassBlur':
+    case 'glassTint': {
+      const strength = Number(value);
+      return Number.isFinite(strength) && strength >= 0 && strength <= 3 ? strength : null;
     }
     case 'defaultRenderConfig':
       try { return objectConfig(JSON.parse(value)); } catch { return null; }
@@ -75,6 +82,8 @@ export function getSetting<K extends Key>(key: K): Settings[K] | null {
     case 'remoteConnected':
     case 'autoColorOnRefresh': return typeof v === 'boolean' ? v : null;
     case 'serverPort': return typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 65535 ? v : null;
+    case 'glassBlur':
+    case 'glassTint': return typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 3 ? v : null;
     case 'defaultRenderConfig': return objectConfig(v) as Settings[K] | null;
     default: return typeof v === 'string' ? v : null;
   }

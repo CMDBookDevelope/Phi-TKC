@@ -22,7 +22,7 @@
 <style>
   :root {
     color-scheme: dark;
-    --chrome: rgba(var(--bg-color-rgb), .84);
+    --chrome: rgba(var(--bg-color-rgb), clamp(0, calc(.84 * var(--glass-tint-strength, 1)), 1));
     --ink: color-mix(in srgb, var(--main-color) 34%, #ebeff7);
     --muted: color-mix(in srgb, var(--main-color) 24%, #a5b1c2);
     --stroke: rgba(var(--main-color-rgb), .18);
@@ -71,7 +71,7 @@
 
   .rail {
     grid-area: rail; z-index: 3; display: flex; flex-direction: column; align-items: center;
-    gap: 4px; padding: 8px; border-color: var(--stroke); background: rgba(var(--bg-color-rgb), .44);
+    gap: 4px; padding: 8px; border-color: var(--stroke); background: rgba(var(--bg-color-rgb), clamp(0, calc(.44 * var(--glass-tint-strength, 1)), 1));
     border-radius: 16px; overflow: auto; scrollbar-width: none;
   }
   .rail:hover { border-color: var(--stroke); }
@@ -264,7 +264,7 @@
   .render-view.active { display: flex; flex-direction: column; min-height: 100%; }
   .render-toolbar {
     flex: none; flex-wrap: wrap; margin: 0; padding: 10px clamp(12px, 2.3vw, 30px);
-    border-radius: 0 0 16px 16px; background: rgba(var(--bg-color-rgb), .35);
+    border-radius: 0 0 16px 16px; background: rgba(var(--bg-color-rgb), clamp(0, calc(.35 * var(--glass-tint-strength, 1)), 1));
     min-height: 56px; box-shadow: 0 8px 30px rgba(var(--main-color-rgb), .07);
   }
   .render-toolbar h1 { color: var(--ink); font-size: 1rem; }
@@ -301,12 +301,12 @@
     position: sticky; bottom: 0; z-index: 1;
     display: flex; flex-direction: column; align-items: stretch; gap: 7px;
     border-radius: 16px; border: 1px solid var(--stroke); background: var(--chrome);
-    backdrop-filter: blur(18px); padding: 12px;
+    backdrop-filter: blur(calc(18px * var(--glass-blur-strength, 1))); padding: 12px;
   }
   .render-actions .hint { margin: 0; }
   .settings-region { display: flex; flex-direction: column; min-height: 0; }
   .settings-region h3 { margin: 0 0 8px; color: var(--main-color); font-size: .96rem; font-weight: 600; }
-  .option-group { padding: 13px 15px; margin-bottom: 10px; background: rgba(var(--bg-color-rgb), .35); }
+  .option-group { padding: 13px 15px; margin-bottom: 10px; background: rgba(var(--bg-color-rgb), clamp(0, calc(.35 * var(--glass-tint-strength, 1)), 1)); }
   .option-group h2 { margin-bottom: 8px; opacity: 1; }
   .option-group .grid { grid-template-columns: minmax(0, 1fr); gap: 9px; margin: 0; }
   .option-group .field > span, .option-group .field > small { color: var(--ink); opacity: .84; }
@@ -433,10 +433,13 @@
     .field > :is(input:not([type=file]), select) { font-size: 1rem; }
   }
   @media (prefers-reduced-motion: reduce) {
-    .api-bg, .category-button, .nav-item { transition: none; }
+    .api-bg, .category-button, .nav-item,
+    .fluent-glass, .static-glass, .blur-glass, .clear-glass {
+      transition: none !important;
+    }
     :root .workbench, :root .workbench :is(.settings-region, .chart-panel) { transition: none !important; }
   }
-.player-overlay{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.82);backdrop-filter:blur(18px)}
+.player-overlay{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.82);backdrop-filter:blur(calc(18px * var(--glass-blur-strength, 1)))}
 .player-overlay[hidden]{display:none}
 .player-box{position:relative;width:min(92vw,1280px);max-height:88vh;border-radius:18px;overflow:hidden;background:#000;box-shadow:0 24px 80px rgba(0,0,0,.6)}
 .player-box video{display:block;width:100%;max-height:88vh;background:#000}
@@ -574,7 +577,7 @@
                 <div class="grid">
                   <label class="field"><span>采样率</span><input type="number" name="target-audio" value="48000" step="1000" /></label>
                   <label class="field"><span>音频格式</span>
-                    <select name="audio-format"><option>flac</option><option>aac</option><option>opus</option><option>mp3</option><option>wav</option></select>
+                    <select name="audio-format"><option>flac</option><option>aac</option><option>opus</option><option>mp3</option><option>wav</option><option value="lpcm">LPCM</option><option value="alac">ALAC</option></select>
                   </label>
                   <label class="field"><span>位深</span>
                     <select name="audio-bit"><option value="">默认</option><option>16</option><option>24</option><option>32</option></select>
@@ -722,6 +725,13 @@
       </div>
 
       <div class="card glass fluent-glass">
+        <h2>玻璃透明度 / Glass Transparency</h2>
+        <label class="rhythm-speed field"><span>玻璃模糊度 / Glass Blur <output id="glassBlurValue">1.000×</output></span><input type="range" id="glassBlur" min="0" max="3" step="0.001" value="1" aria-label="玻璃模糊度 / Glass Blur" /></label>
+        <label class="rhythm-speed field"><span>玻璃染色强度 / Glass Tint Strength <output id="glassTintValue">1.000×</output></span><input type="range" id="glassTint" min="0" max="3" step="0.001" value="1" aria-label="玻璃染色强度 / Glass Tint Strength" /></label>
+        <p class="hint">模糊与染色独立调整，范围 0–3；模糊度为 0 时关闭背景模糊。设置保存在此浏览器中。</p>
+      </div>
+
+      <div class="card glass fluent-glass">
         <h2>服务器</h2>
         <div class="row"><span>地址</span><code id="svHost">—</code></div>
         <div class="row"><span>版本</span><code id="svVersion">—</code></div>
@@ -833,6 +843,25 @@ import { extractMainColor } from '/theme-color.js';
     applyColors();
   });
   applyColors();
+
+  // ============ Glass controls (independent browser-local preferences) ============
+  const glassControls = [
+    ['glassBlur', '--glass-blur-strength', 'glassBlurValue'],
+    ['glassTint', '--glass-tint-strength', 'glassTintValue'],
+  ];
+  for (const [id, cssVar, outputId] of glassControls) {
+    const input = $(id);
+    const saved = Number(localStorage.getItem(id));
+    input.value = String(Number.isFinite(saved) && localStorage.getItem(id) !== null ? Math.max(0, Math.min(3, saved)) : 1);
+    const applyGlass = () => {
+      const value = Math.max(0, Math.min(3, Number(input.value) || 0));
+      document.documentElement.style.setProperty(cssVar, String(value));
+      $(outputId).value = value.toFixed(3) + '×';
+      localStorage.setItem(id, String(value));
+    };
+    input.addEventListener('input', applyGlass);
+    applyGlass();
+  }
 
   // ============ API background (same random-image endpoint as the desktop app) ============
   // The desktop UI paints api.yppp.net's image behind everything and caches it in

@@ -173,8 +173,8 @@ onUnmounted(() => {
   border: 1px solid rgba(var(--main-color-rgb), 0.25);
   border-radius: 16px;
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25);
-  backdrop-filter: blur(28px);
-  -webkit-backdrop-filter: blur(28px);
+  backdrop-filter: blur(calc(28px * var(--glass-blur-strength, 1)));
+  -webkit-backdrop-filter: blur(calc(28px * var(--glass-blur-strength, 1)));
   pointer-events: auto;
 }
 .tk-toast-icon {
@@ -219,8 +219,8 @@ onUnmounted(() => {
 }
 @media (pointer: coarse) {
   .tk-toast {
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(calc(12px * var(--glass-blur-strength, 1)));
+    -webkit-backdrop-filter: blur(calc(12px * var(--glass-blur-strength, 1)));
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -92,10 +92,13 @@ impl Task {
         output_path: Option<PathBuf>,
         cover_dir: Option<&Path>,
     ) -> Result<Self> {
+        #[cfg(any(target_os = "android", target_os = "ios", feature = "apple-render-check"))]
+        let video = params.config.native_output_extension().map_err(anyhow::Error::msg)?;
+        #[cfg(not(any(target_os = "android", target_os = "ios", feature = "apple-render-check")))]
+        let video = params.config.output_extension().map_err(anyhow::Error::msg)?;
         let mut fs = fs::fs_from_file(&params.path)?;
         let info = fs::load_info(fs.deref_mut()).await?;
         let mut cover = create_task_cover(cover_dir)?;
-        let video = params.config.output_extension();
         cover.write_all(&fs.load_file(&info.illustration).await?)?;
 
         let level: String = info

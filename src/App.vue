@@ -28,6 +28,7 @@ import RenderSteps from './components/RenderSteps.vue';
 import MobileCrashAlert from './components/MobileCrashAlert.vue';
 
 import { mainColor, bgColor, subColor } from './colorStore';
+import './glassSettings';
 import { routeComponent, renderStepIndex, renderWorkbenchActive } from './appState';
 import { loadMobileLoggingStatus } from './logging';
 import { isAndroid, isMobile } from './platform';
@@ -317,7 +318,7 @@ watch([mainColor, bgColor, subColor], applyThemeColors, { immediate: true });
 
 /* ===== Navigation ===== */
 .tk-nav {
-  background: rgba(var(--bg-color-rgb), 0.2) !important;
+  background: rgba(var(--bg-color-rgb), clamp(0, calc(0.2 * var(--glass-tint-strength, 1)), 1)) !important;
   border-right: 1px solid rgba(var(--main-color-rgb), 0.12) !important;
   z-index: 10;
   /* The shared glass transition replaces Vuetify's width transition. */
@@ -347,7 +348,7 @@ watch([mainColor, bgColor, subColor], applyThemeColors, { immediate: true });
 .nav-item {
   border-radius: 12px;
   margin: 2px 0 !important;
-  background: rgba(var(--bg-color-rgb), 0.2) !important;
+  background: rgba(var(--bg-color-rgb), clamp(0, calc(0.2 * var(--glass-tint-strength, 1)), 1)) !important;
   color: var(--main-color) !important;
   transition: background-color 0.2s ease, color 0.2s ease;
 }
@@ -416,7 +417,7 @@ watch([mainColor, bgColor, subColor], applyThemeColors, { immediate: true });
 /* ===== Mobile (iOS/iPadOS/Android) ===== */
 .tk-appbar {
   top: 0 !important;
-  background: rgba(var(--bg-color-rgb), 0.2) !important;
+  background: rgba(var(--bg-color-rgb), clamp(0, calc(0.2 * var(--glass-tint-strength, 1)), 1)) !important;
   border-radius: 0 0 16px 16px !important;
   border: 0 !important;
   box-shadow: inset 0 -1px 0 rgba(var(--main-color-rgb), 0.12) !important;
@@ -430,7 +431,7 @@ watch([mainColor, bgColor, subColor], applyThemeColors, { immediate: true });
   border: 0 !important;
   border-radius: 16px 16px 0 0 !important;
   box-shadow: inset 0 1px 0 rgba(var(--main-color-rgb), 0.14) !important;
-  background: rgba(var(--bg-color-rgb), 0.2) !important;
+  background: rgba(var(--bg-color-rgb), clamp(0, calc(0.2 * var(--glass-tint-strength, 1)), 1)) !important;
   z-index: 10;
 }
 .tk-bottomnav-btn {

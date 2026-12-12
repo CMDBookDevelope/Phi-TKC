@@ -134,6 +134,8 @@ en:
   volume-sfx: SFX Volume
   audio-format: Audio Format
   audio-bit-depth: Bit Depth
+  lossless-audio-unavailable: LPCM and ALAC require a compatible desktop renderer or remote server.
+  lossless-audio-mov: LPCM and ALAC export in a MOV container.
   ending-length: Ending Duration
   disable-loading: Skip Loading
   disable-loading-tips: May have issues
@@ -340,6 +342,8 @@ zh-CN:
   volume-sfx: 音效音量
   audio-format: 音频格式
   audio-bit-depth: 位深度
+  lossless-audio-unavailable: LPCM 和 ALAC 需要支持该编码的桌面渲染器或远程服务器。
+  lossless-audio-mov: LPCM 和 ALAC 使用 MOV 容器导出。
   ending-length: 结算时长
   disable-loading: 渲染时跳过加载
   disable-loading-tips: 可能有问题
@@ -429,6 +433,7 @@ import TipSwitch from './TipSwitch.vue';
 import RhythmColorPicker from './RhythmColorPicker.vue';
 import PlatformColorPicker from './PlatformColorPicker.vue';
 import { isAndroid, isMobile } from '@/platform';
+import { configuredRemoteBase, remoteAccessToken } from '@/renderServerConnection';
 import { OptionCombobox, OptionSelect, OptionSwitch, OptionTextField } from './optionControls';
 import ConfigCategoryWheel from './ConfigCategoryWheel.vue';
 import { useWorkbenchSettings } from './workbenchSettings';
@@ -492,7 +497,17 @@ const ENCODER_TITLE_KEYS: Record<string, string> = {
   metal: 'encoder-metal', mediacodec: 'encoder-mediacodec', cpu: 'encoder-cpu',
   qualcomm: 'encoder-qualcomm', mediatek: 'encoder-mediatek',
 };
-const AUDIO_FORMATS = ['flac', 'mp3', 'aac', 'opus', 'wav'];
+const AUDIO_FORMATS = [
+  { value: 'flac', title: 'FLAC' },
+  { value: 'mp3', title: 'MP3' },
+  { value: 'aac', title: 'AAC' },
+  { value: 'opus', title: 'Opus' },
+  { value: 'wav', title: 'WAV' },
+  { value: 'lpcm', title: 'LPCM' },
+  { value: 'alac', title: 'ALAC' },
+];
+const losslessMov = (format: string) => format === 'lpcm' || format === 'alac';
+const pcmBitDepth = (format: string) => format === 'wav' || format === 'lpcm';
 // The Rust side only accepts 16/24/32 — a 48 option here would be rejected at render time.
 const AUDIO_BITS = [16, 24, 32];
 const SAMPLE_RATES = [44100, 48000, 96000, 192000, 384000, 768000];
@@ -595,6 +610,20 @@ const fxaa = ref(false);
 const ffmpegThread = ref(false);
 const audioFormat = ref('flac');
 const audioBit = ref<number | undefined>(undefined);
+const remoteBase = props.presetTarget ? configuredRemoteBase() : '';
+const remoteAudioFormats = ref<string[]>([]);
+const supportsAudioFormat = (format: string) => !losslessMov(format)
+  || (remoteBase ? remoteAudioFormats.value.includes(format) : !mobile);
+const audioFormatItems = computed(() => AUDIO_FORMATS.map(item => ({
+  ...item,
+  props: { disabled: !supportsAudioFormat(item.value) },
+})));
+const hasUnavailableAudioFormats = computed(() => audioFormatItems.value.some(item => item.props.disabled));
+if (remoteBase) {
+  void invoke<{ audioFormats?: string[] }>('remote_status', {
+    base: remoteBase, accessToken: remoteAccessToken(remoteBase),
+  }).then(status => { remoteAudioFormats.value = Array.isArray(status?.audioFormats) ? status.audioFormats : []; }).catch(() => {});
+}
 const targetAudio = ref(48000);
 const volumeMusic = ref(1);
 const volumeSfx = ref(1);
@@ -756,29 +785,18 @@ const disableLoading = ref(false);
 
 const videoFormat = ref('mp4');
 const video = ref(false);
-watch([audioFormat, video], ([newAudio, newVideo]) => {
-  if (newAudio === 'flac' && newVideo) {
-    if (isProResCodec.value) {
-      audioFormat.value = 'aac';
-      toast(t('prores-flac-adjusted'), 'info');
-      return;
-    }
-    video.value = false;
+const forceMov = computed(() => isProResCodec.value || losslessMov(audioFormat.value));
+watch([audioFormat, videoCodec, videoFormat], () => {
+  if (isProResCodec.value && audioFormat.value === 'flac') {
+    audioFormat.value = 'aac';
+    toast(t('prores-flac-adjusted'), 'info');
+  }
+  if (forceMov.value) videoFormat.value = 'mov';
+  if (audioFormat.value === 'flac' && videoFormat.value === 'mov') {
     videoFormat.value = 'mp4';
     toast(t('video-format-flac-error'), 'error');
   }
-});
-watch(videoFormat, (val) => {
-  video.value = val === 'mov';
-});
-watch(videoCodec, (codec) => {
-  if (codec.startsWith('prores_')) {
-    if (audioFormat.value === 'flac') {
-      audioFormat.value = 'aac';
-      toast(t('prores-flac-adjusted'), 'info');
-    }
-    videoFormat.value = 'mov';
-  }
+  video.value = videoFormat.value === 'mov';
 });
 
 interface Respack {
@@ -1010,6 +1028,10 @@ async function buildConfig(): Promise<RenderConfig | null> {
     toast(t('rules.resolution'), 'error');
     return null;
   }
+  if (!supportsAudioFormat(audioFormat.value)) {
+    toast(t('lossless-audio-unavailable'), 'error');
+    return null;
+  }
   const challengeIndex = t('challenge-colors').split(',').indexOf(challengeColor.value);
   return {
     resolution: [w, h],
@@ -1046,8 +1068,8 @@ async function buildConfig(): Promise<RenderConfig | null> {
     background: false,
     handSplit: handSplit.value,
     noteSpeedFactor: noteSpeedFactor.value,
-    video: video.value,
-    audioBit: audioFormat.value === 'wav' ? audioBit.value : undefined,
+    video: forceMov.value || video.value,
+    audioBit: pcmBitDepth(audioFormat.value) ? audioBit.value : undefined,
     audioFormat: audioFormat.value,
     bar: bar.value,
     aggressive: aggressive.value,
@@ -1122,7 +1144,7 @@ function applyConfig(c: RenderConfig) {
   noteSpeedFactor.value = c.noteSpeedFactor;
   // Keep the format select and the `video` boolean in sync; buildConfig() sends only
   // the boolean, so a preset with MOV used to be displayed as MP4 (and vice versa).
-  videoFormat.value = c.video || c.videoCodec.startsWith('prores_') ? 'mov' : 'mp4';
+  videoFormat.value = c.video || c.videoCodec.startsWith('prores_') || losslessMov(c.audioFormat) ? 'mov' : 'mp4';
   video.value = videoFormat.value === 'mov';
   audioFormat.value = c.audioFormat === 'flac' && c.videoCodec.startsWith('prores_') ? 'aac' : (c.audioFormat || 'flac');
   audioBit.value = c.audioBit;
@@ -1326,7 +1348,7 @@ async function replacePreset() {
               <p v-if="encoderStatus" class="field-hint" role="status">{{ encoderStatus }}</p>
               <div class="field-row two-col">
                 <OptionSelect v-model="ffmpegPreset" :items="FFMPEG_PRESETS" :label="t('ffmpeg-preset')" density="compact" variant="outlined" hide-details />
-                <OptionSelect v-model="videoFormat" :items="VIDEO_FORMAT" :label="t('video-format')" density="compact" variant="outlined" hide-details :disabled="isProResCodec" />
+                <OptionSelect v-model="videoFormat" :items="VIDEO_FORMAT" :label="t('video-format')" density="compact" variant="outlined" hide-details :disabled="forceMov" />
               </div>
             </div>
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
@@ -1370,7 +1392,7 @@ async function replacePreset() {
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
               <div class="card-label">{{ t('section.audio') }}</div>
               <div class="field-row two-col">
-                <OptionSelect v-model="audioFormat" :items="AUDIO_FORMATS" :label="t('audio-format')" density="compact" variant="outlined" hide-details />
+                <OptionSelect v-model="audioFormat" :items="audioFormatItems" :label="t('audio-format')" density="compact" variant="outlined" hide-details />
                 <OptionSelect
                   v-model="audioBit"
                   :items="AUDIO_BITS"
@@ -1378,7 +1400,10 @@ async function replacePreset() {
                   density="compact"
                   variant="outlined"
                   hide-details
-                  :disabled="audioFormat !== 'wav'" />
+                  :disabled="!pcmBitDepth(audioFormat)" />
+              </div>
+              <div v-if="losslessMov(audioFormat) || hasUnavailableAudioFormats" class="field-row">
+                <span class="text-caption" role="status">{{ t(!supportsAudioFormat(audioFormat) || !losslessMov(audioFormat) ? 'lossless-audio-unavailable' : 'lossless-audio-mov') }}</span>
               </div>
               <div class="switch-grid stereo-option">
                 <TipSwitch v-model="stereoEnabled" :label="t('stereo')" density="compact" color="primary" />

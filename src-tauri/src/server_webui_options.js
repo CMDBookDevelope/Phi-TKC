@@ -76,7 +76,15 @@
     disable(bitrate, cbr ? '' : 'CRF 模式使用质量值');
     bitrate.required = cbr;
     if (cbr && !bitrate.value.trim()) bitrate.value = '8000k';
-    disable(field('audio-bit'), field('audio-format').value === 'wav' ? '' : '仅 WAV 可指定音频位深');
+    const audioFormat = field('audio-format');
+    const requiresMov = value => value === 'lpcm' || value === 'alac';
+    setOptions(audioFormat, value => requiresMov(value) && !capabilities?.audioFormats?.includes(value)
+      ? '服务器未提供此音频编码器' : '');
+    const audioBit = field('audio-bit');
+    disable(audioBit, ['wav', 'lpcm'].includes(audioFormat.value) ? '' : '仅 WAV 和 LPCM 可指定音频位深');
+    const format = field('format');
+    setOptions(format, value => requiresMov(audioFormat.value) && value !== 'mov'
+      ? 'LPCM 和 ALAC 使用 MOV 容器导出' : '');
 
     ready = Boolean(capabilities && hasCodec && hasResolution && hasSamples);
     hint.textContent = status || (hasCodec ? '' : '当前配置下没有可用编码器');
@@ -94,7 +102,8 @@
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const report = await response.json();
     if (!report.encoders || typeof report.encoders !== 'object' || !Array.isArray(report.sampleCounts)
-      || Object.values(report.encoders).some(encoders => !Array.isArray(encoders))) {
+      || Object.values(report.encoders).some(encoders => !Array.isArray(encoders))
+      || (report.audioFormats != null && !Array.isArray(report.audioFormats))) {
       throw new Error('Invalid capabilities');
     }
     capabilities = report;

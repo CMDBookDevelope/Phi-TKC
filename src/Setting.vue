@@ -13,6 +13,12 @@ en:
     language:
       label: "Language"
       hint: "The app reloads after switching languages"
+    glass:
+      title: "玻璃透明度 / Glass Transparency"
+      blur: "Glass Transparency"
+      tint: "Glass Tint Strength"
+      value: "{value}×"
+      hint: "Adjust glass blur and tint independently (0–3). 0 disables backdrop blur."
     logging:
       label: "Write diagnostic log"
       help: "Off by default. Turning it off keeps existing logs. Crash logs are saved even when this is off."
@@ -111,6 +117,12 @@ zh-CN:
     language:
       label: "语言"
       hint: "切换语言后应用会自动重新加载"
+    glass:
+      title: "玻璃透明度 / Glass Transparency"
+      blur: "玻璃透明度"
+      tint: "玻璃染色强度"
+      value: "{value}×"
+      hint: "分别调整玻璃模糊和染色强度（0–3）；模糊度为 0 时关闭背景模糊。"
     logging:
       label: "写入诊断日志"
       help: "默认关闭，关闭时保留已有日志。即使关闭，崩溃时也会自动保存本次日志。"
@@ -210,6 +222,7 @@ defineOptions({ name: 'SettingsPanel' });
 import { RULES as rules, toast, toastError } from './common';
 import { i18n } from './i18n';
 import { getSetting, saveSettings } from './settingsStore';
+import { glassBlur, glassTint, GLASS_STRENGTH_MIN, GLASS_STRENGTH_MAX, GLASS_STRENGTH_STEP } from './glassSettings';
 import {
   configuredRemoteBase, managedServerBase, normalizeServerBase, remoteAccessToken,
   setManagedCredential, setRemoteCredential, type ManagedServerStatus,
@@ -225,6 +238,19 @@ import { backgroundPath, backgroundUrl, customBackgroundUrl as backgroundPreview
 const { t } = useI18n();
 const android = isAndroid();
 const mobile = isMobile();
+
+async function saveGlassStrength(kind: 'glassBlur' | 'glassTint', value: number | null) {
+  if (value === null || !Number.isFinite(value)) return;
+  const normalized = Math.min(GLASS_STRENGTH_MAX, Math.max(GLASS_STRENGTH_MIN, value));
+  const target = kind === 'glassBlur' ? glassBlur : glassTint;
+  target.value = normalized;
+  try {
+    await saveSettings({ [kind]: normalized });
+  } catch (error) {
+    target.value = getSetting(kind) ?? 1;
+    toastError(error);
+  }
+}
 
 // Only these two message sets exist; `changeLocale` normalises zh-TW to zh-CN.
 const LANGUAGES = [
@@ -677,6 +703,15 @@ onMounted(() => {
           variant="outlined"
           :disabled="savingLocale"
           @update:model-value="applyLocale" />
+      </div>
+
+      <div class="md3-card glass fluent-glass" v-glass>
+        <div class="card-label">{{ t('settings.glass.title') }}</div>
+        <div class="slider-header"><span>{{ t('settings.glass.hint') }}</span><span class="slider-val">{{ t('settings.glass.value', { value: glassBlur.toFixed(3) }) }}</span></div>
+        <v-slider :model-value="glassBlur" :aria-label="t('settings.glass.blur')" :min="GLASS_STRENGTH_MIN" :max="GLASS_STRENGTH_MAX" :step="GLASS_STRENGTH_STEP" hide-details color="primary" @update:model-value="saveGlassStrength('glassBlur', $event)" />
+        <div class="card-label mt-3">{{ t('settings.glass.tint') }}</div>
+        <div class="slider-header"><span class="slider-val">{{ t('settings.glass.value', { value: glassTint.toFixed(3) }) }}</span></div>
+        <v-slider :model-value="glassTint" :aria-label="t('settings.glass.tint')" :min="GLASS_STRENGTH_MIN" :max="GLASS_STRENGTH_MAX" :step="GLASS_STRENGTH_STEP" hide-details color="primary" @update:model-value="saveGlassStrength('glassTint', $event)" />
       </div>
 
       <div class="md3-card glass fluent-glass" v-glass>

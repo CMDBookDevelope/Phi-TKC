@@ -159,6 +159,63 @@ pub struct RenderConfig {
     pub gpu_yuv: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AudioFormat {
+    Flac,
+    Mp3,
+    Aac,
+    Opus,
+    Wav(u32),
+    Lpcm(u32),
+    Alac,
+}
+
+impl AudioFormat {
+    fn parse(format: &str, bit: Option<u32>) -> std::result::Result<Self, &'static str> {
+        let format = format.trim().to_ascii_lowercase();
+        if bit.is_some_and(|bit| !matches!(bit, 16 | 24 | 32)) {
+            return Err("invalid audio bit depth; expected 16, 24 or 32");
+        }
+        if bit.is_some() && !matches!(format.as_str(), "wav" | "lpcm" | "pcm") {
+            return Err("audio bit depth can only be set for WAV or LPCM (ALAC is 24-bit)");
+        }
+        match format.as_str() {
+            "flac" => Ok(Self::Flac),
+            "mp3" => Ok(Self::Mp3),
+            "aac" => Ok(Self::Aac),
+            "opus" => Ok(Self::Opus),
+            "wav" => Ok(Self::Wav(bit.unwrap_or(16))),
+            "lpcm" | "pcm" => Ok(Self::Lpcm(bit.unwrap_or(24))),
+            "alac" => Ok(Self::Alac),
+            _ => Err("unsupported audio format; expected flac, mp3, aac, opus, wav, lpcm or alac"),
+        }
+    }
+
+    fn needs_mov(self) -> bool {
+        matches!(self, Self::Wav(_) | Self::Lpcm(_) | Self::Alac)
+    }
+
+    pub(crate) fn lossless_name(self) -> Option<&'static str> {
+        match self {
+            Self::Lpcm(_) => Some("lpcm"),
+            Self::Alac => Some("alac"),
+            _ => None,
+        }
+    }
+
+    fn ffmpeg_audio(self) -> (String, &'static str) {
+        let (args, muxer) = match self {
+            Self::Flac => ("-c:a flac -sample_fmt s32 -bits_per_raw_sample 24 -strict -2", "flac"),
+            Self::Mp3 => ("-c:a libmp3lame", "mp3"),
+            Self::Aac => ("-c:a aac", "mp4"),
+            Self::Opus => ("-c:a libopus", "opus"),
+            Self::Alac => ("-c:a alac -sample_fmt s32p -bits_per_raw_sample 24", "mov"),
+            Self::Wav(bit) | Self::Lpcm(bit) => return (format!("-c:a pcm_s{bit}le"), "wav"),
+        };
+        (args.into(), muxer)
+    }
+}
+
 #[tauri::command]
 pub async fn get_encoder_availability(
     color_space: Option<String>,
@@ -492,14 +549,31 @@ impl RenderConfig {
         ExportColorSpace::parse(&self.color_space).is_hdr()
     }
 
-    pub(crate) fn output_extension(&self) -> &'static str {
-        if prores_profile(&self.video_codec).is_some()
-            || (self.video && !self.audio_format.eq_ignore_ascii_case("flac"))
+    pub(crate) fn requested_audio_format(&self) -> std::result::Result<AudioFormat, &'static str> {
+        AudioFormat::parse(&self.audio_format, self.audio_bit)
+    }
+
+    pub(crate) fn output_extension(&self) -> std::result::Result<&'static str, &'static str> {
+        let audio = self.requested_audio_format()?;
+        Ok(if prores_profile(&self.video_codec).is_some()
+            || audio.needs_mov()
+            || (self.video && audio != AudioFormat::Flac)
         {
             "mov"
         } else {
             "mp4"
+        })
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios", feature = "apple-render-check", test))]
+    pub(crate) fn native_output_extension(&self) -> std::result::Result<&'static str, &'static str> {
+        // Legacy native presets send the default FLAC setting but native
+        // pipelines choose their own audio codec (AAC or Android ProRes PCM).
+        // An explicit selection for the new codecs must never silently fall back.
+        if matches!(self.requested_audio_format()?, AudioFormat::Lpcm(_) | AudioFormat::Alac) {
+            return Err("LPCM and ALAC audio selection is not supported by the native renderer");
         }
+        Ok(if prores_profile(&self.video_codec).is_some() { "mov" } else { "mp4" })
     }
 
     /// Keep the requested canvas intact; encoders require even dimensions.
@@ -1011,6 +1085,45 @@ fn find_bundled_prores_ffmpeg() -> Result<Option<String>> {
         }
     }
     Ok(None)
+}
+
+const MUX_AUDIO: &str = "-c:a copy -strict -2";
+
+// Verify an actual encode/mux; custom FFmpeg builds omit individual codecs.
+fn encode_audio_probe(ffmpeg: &str, format: AudioFormat, muxer: &str, output: &Path) -> bool {
+    let Ok(input) = tempfile::tempfile().and_then(|mut f| {
+        f.write_all(&[0; 8192])?;
+        std::io::Seek::rewind(&mut f)?;
+        Ok(f)
+    }) else {
+        return false;
+    };
+    let (args, _) = format.ffmpeg_audio();
+    cmd_hidden(ffmpeg)
+        .args(["-v", "error", "-y", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", "pipe:0"])
+        .args(args.split_whitespace())
+        .args(["-f", muxer])
+        .arg(output)
+        .stdin(Stdio::from(input))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+pub(crate) fn webui_audio_formats() -> Vec<&'static str> {
+    let mut formats = vec!["flac", "aac", "opus", "mp3", "wav"];
+    // A ProRes-only sidecar cannot establish support for non-ProRes jobs.
+    if let (Ok(Some(ffmpeg)), Ok(dir)) = (find_ffmpeg(), tempfile::tempdir()) {
+        let output = dir.path().join("probe.mov");
+        if [16, 24, 32].into_iter().all(|bit| encode_audio_probe(&ffmpeg, AudioFormat::Lpcm(bit), "mov", &output)) {
+            formats.push("lpcm");
+        }
+        if encode_audio_probe(&ffmpeg, AudioFormat::Alac, "mov", &output) {
+            formats.push("alac");
+        }
+    }
+    formats
 }
 
 pub fn find_ffmpeg() -> Result<Option<String>> {
@@ -1745,14 +1858,80 @@ mod render_config_tests {
         }
         let mut config = RenderConfig::default();
         config.video_codec = "prores_422_hq".to_owned();
-        assert_eq!(config.output_extension(), "mov");
+        assert_eq!(config.output_extension(), Ok("mov"));
         config.video = false;
-        assert_eq!(config.output_extension(), "mov");
+        assert_eq!(config.output_extension(), Ok("mov"));
         config.video_codec = "h264".to_owned();
-        assert_eq!(config.output_extension(), "mp4");
+        assert_eq!(config.output_extension(), Ok("mp4"));
         config.video = true;
         config.audio_format = "flac".to_owned();
-        assert_eq!(config.output_extension(), "mp4");
+        assert_eq!(config.output_extension(), Ok("mp4"));
+    }
+
+    #[test]
+    fn resolve_lossless_audio_container_and_depth() {
+        let mut config = RenderConfig::default();
+        for (input, depth, format) in [
+            ("LPCM", None, AudioFormat::Lpcm(24)),
+            ("pcm", Some(32), AudioFormat::Lpcm(32)),
+            ("lpcm", Some(16), AudioFormat::Lpcm(16)),
+            ("wav", None, AudioFormat::Wav(16)),
+            ("ALAC", None, AudioFormat::Alac),
+        ] {
+            config.audio_format = input.into();
+            config.audio_bit = depth;
+            assert_eq!(config.requested_audio_format(), Ok(format));
+            assert_eq!(config.output_extension(), Ok("mov"));
+            if format.lossless_name().is_some() {
+                assert!(config.native_output_extension().is_err());
+            }
+        }
+        for (input, bit) in [("alac", Some(24)), ("lpcm", Some(20)), ("mp3", Some(16)), ("unknown", None)] {
+            config.audio_format = input.into();
+            config.audio_bit = bit;
+            assert!(config.output_extension().is_err());
+        }
+        config.audio_format = "flac".into();
+        config.audio_bit = None;
+        assert_eq!(config.native_output_extension(), Ok("mp4"));
+        config.video_codec = "prores_422_hq".into();
+        assert_eq!(config.native_output_extension(), Ok("mov"));
+    }
+
+    #[test]
+    fn ffmpeg_preserves_lossless_codec_and_depth_through_video_mux() {
+        let Some(ffmpeg) = find_ffmpeg().unwrap() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        for (format, codec, depth) in [
+            (AudioFormat::Lpcm(16), "pcm_s16le", 16),
+            (AudioFormat::Lpcm(24), "pcm_s24le", 24),
+            (AudioFormat::Lpcm(32), "pcm_s32le", 32),
+            (AudioFormat::Alac, "alac", 24),
+        ] {
+            let (_, muxer) = format.ffmpeg_audio();
+            let audio = dir.path().join(format!("audio.{muxer}"));
+            assert!(encode_audio_probe(&ffmpeg, format, muxer, &audio));
+            let video = dir.path().join("video.mov");
+            let status = cmd_hidden(&ffmpeg)
+                .args(["-v", "error", "-y", "-f", "lavfi", "-i", "color=s=32x32:r=30:d=0.1", "-i"])
+                .arg(&audio)
+                .args(["-c:v", "mpeg4", "-map", "0:v:0", "-map", "1:a:0", "-f", "mov"])
+                .args(MUX_AUDIO.split_whitespace())
+                .arg(&video)
+                .status()
+                .unwrap();
+            assert!(status.success(), "failed to mux {codec}");
+            // Inspect using FFmpeg itself (the ProRes sidecar does not ship ffprobe).
+            let output = cmd_hidden(&ffmpeg).arg("-hide_banner").arg("-i").arg(&video).output().unwrap();
+            let description = String::from_utf8_lossy(&output.stderr);
+            assert!(description.contains(&format!("Audio: {codec}")), "{description}");
+            assert!(description.contains("48000 Hz"), "{description}");
+            let bytes = std::fs::read(video).unwrap();
+            assert_eq!(&bytes[8..12], b"qt  ");
+            if depth == 24 {
+                assert!(description.contains("24 bit"), "{description}");
+            }
+        }
     }
 }
 
@@ -1825,7 +2004,9 @@ async fn render_impl(
         bail!("HDR output is not supported with alpha ProRes profiles");
     }
     let hdr_filter = color_space.ffmpeg_filter(prores.map_or("yuv420p10le", |profile| profile.pixel_format));
-    let output_path = if prores.is_some() { output_path.with_extension("mov") } else { output_path };
+    let requested_audio = params.config.requested_audio_format().map_err(anyhow::Error::msg)?;
+    let video = params.config.output_extension().map_err(anyhow::Error::msg)?;
+    let output_path = output_path.with_extension(video);
     let output_owner = crate::output_guard::OutputGuard::new(&output_path)?;
     let final_output_path = output_path;
     let output_path = output_owner.path().to_owned();
@@ -2083,60 +2264,20 @@ async fn render_impl(
     let mixing_s = mark!("mixing");
     send(IPCEvent::PrepareEncoder);
 
-    let audio_bit = params.config.audio_bit;
     let system_ffmpeg = find_ffmpeg()?;
     let sidecar_audio = system_ffmpeg.is_none() && prores.is_some();
-    let mut audio_format = params.config.audio_format.to_lowercase();
-    if prores.is_some() && matches!(audio_format.as_str(), "flac" | "opus") {
-        info!("Using 24-bit PCM audio for ProRes MOV compatibility");
-        audio_format = "pcm".into();
-    }
-
-    if sidecar_audio && audio_format == "mp3" {
-        info!("Using AAC audio: the bundled ProRes encoder does not include libmp3lame");
-        audio_format = "aac".into();
-    }
-    let supported_formats = ["flac", "mp3", "aac", "opus", "wav", "pcm"];
-    if !supported_formats.contains(&audio_format.as_str()) {
-        bail!
-        ("Unsupported audio format: {}. Supported formats are: {}",
-
-            audio_format,
-            supported_formats.join(", ")
-
-        );
-    }
-
-    if let Some(bit) = audio_bit {
-        if ![16, 24, 32].contains(&bit)
-        { bail!("Invalid audio bit depth: {}. Supported values are 16, 24, 32.", bit); }
-        if audio_format != "wav"
-        { return Err(anyhow::anyhow!("PCM audio bit depth requires WAV format, but {} was specified", audio_format)); }
-    }
-
-    let (audio_mux_args, output_format) = if let Some(bit) = audio_bit {
-        (
-            format!("-c:a pcm_s{}le", bit),
-            "wav".to_string(),
-        )
-    } else {
-        match audio_format.as_str()
-        {
-            "flac" => (
-                "-c:a flac -sample_fmt s32 -bits_per_raw_sample 24 -strict -2".to_string(),
-                "flac".to_string(),
-            ),
-            "mp3" => ("-c:a libmp3lame".to_string(), "mp3".to_string()),
-            "aac" => ("-c:a aac".to_string(), "mp4".to_string()),
-            "opus" => ("-c:a libopus".to_string(), "opus".to_string()),
-            "wav" => ("-c:a pcm_s16le".to_string(), "wav".to_string()),
-            "pcm" => ("-c:a pcm_s24le".to_string(), "wav".to_string()),
-            _ => {
-                warn!("Unknown audio format '{}', using AAC/MP4 as default", audio_format);
-                ("-c:a aac".to_string(), "mp4".to_string())
-            }
+    let audio_format = match requested_audio {
+        AudioFormat::Flac | AudioFormat::Opus if prores.is_some() => {
+            info!("Using 24-bit PCM audio for ProRes MOV compatibility");
+            AudioFormat::Lpcm(24)
         }
+        AudioFormat::Mp3 if sidecar_audio => {
+            info!("Using AAC audio: the bundled ProRes encoder does not include libmp3lame");
+            AudioFormat::Aac
+        }
+        audio => audio,
     };
+    let (audio_mux_args, output_format) = audio_format.ffmpeg_audio();
 
     let args_str = if target_sample_rate != sample_rate {
         let resample_filter = format!("aresample=resampler=soxr:precision=33:osr={}:dither_method=triangular", target_sample_rate);
@@ -3228,8 +3369,6 @@ async fn render_impl(
         write!(&mut input_args, " -i {video_url} -i")?;
     }
 
-    let video = params.config.output_extension();
-
     let null_sink = std::env::var_os("PHITK_NULL_SINK").is_some();
     let video_mux = if null_sink { "null" } else { video };
 
@@ -3331,13 +3470,8 @@ async fn render_impl(
     }
 
     let async_depth = "-async_depth 4"; // the "4" parallel process 4 frames (vulkan encoder)
-    // The temporary audio already has the requested codec and sample rate.
-    // FLAC stays in MP4; ProRes MOV uses compatible AAC, MP3 or PCM.
-    let mux_audio = if video == "mp4" && audio_format == "wav" {
-        audio_mux_args.as_str()
-    } else {
-        "-c:a copy -strict -2"
-    };
+    // The intermediate already has the selected codec and sample rate.
+    let mux_audio = MUX_AUDIO;
     let args2 = if null_sink {
         "-c:v rawvideo -map 0:v:0 -f null".to_string()
     } else if vulkan_video {
@@ -4156,8 +4290,8 @@ pub struct CliArgs {
     /// FFmpeg preset (veryfast/fast/medium/slow/...)
     #[arg(short = 'p', long, default_value = "medium")]
     pub preset: String,
-    /// Container: mp4 / mov
-    #[arg(long, default_value = "mp4")]
+    /// Container preference: mp4 / mov (LPCM, ALAC, WAV and ProRes always use MOV)
+    #[arg(long, default_value = "mp4", value_parser = ["mp4", "mov"], ignore_case = true)]
     pub format: String,
     /// Rate control: CRF / CBR
     #[arg(long, default_value = "CRF")]
@@ -4176,10 +4310,10 @@ pub struct CliArgs {
     /// Audio sample rate
     #[arg(long, default_value_t = 48000)]
     pub target_audio: u32,
-    /// Audio format: flac / aac / opus / ...
-    #[arg(long, default_value = "flac")]
+    /// Audio codec: flac / aac / opus / mp3 / wav / lpcm / alac (24-bit)
+    #[arg(long, default_value = "flac", value_parser = ["flac", "aac", "opus", "mp3", "wav", "lpcm", "pcm", "alac"], ignore_case = true)]
     pub audio_format: String,
-    /// Audio bit depth: 16 / 24 / 32
+    /// WAV or LPCM bit depth: 16 / 24 / 32 (LPCM defaults to 24)
     #[arg(long)]
     pub audio_bit: Option<u32>,
     /// Audio delay in frames
@@ -4324,6 +4458,7 @@ pub async fn render_cli(args: CliArgs) -> Result<()> {
     config.target_audio = args.target_audio;
     config.audio_format = args.audio_format.clone();
     config.audio_bit = args.audio_bit;
+    config.requested_audio_format().map_err(anyhow::Error::msg)?;
     if let Some(delay) = args.audio_delay_frames {
         config.audio_delay_frames = delay;
     }

@@ -16,6 +16,9 @@ fn frontend_setting(key: &str, value: &Value) -> bool {
                 .is_some_and(|port| port <= u64::from(u16::MAX))
                 || value.is_null()
         }
+        "glassBlur" | "glassTint" => {
+            value.is_null() || value.as_f64().is_some_and(|strength| (0.0..=3.0).contains(&strength))
+        }
         "defaultRenderConfig" => value.is_object() || value.is_null(),
         _ => false,
     }

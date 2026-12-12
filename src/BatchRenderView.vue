@@ -1034,7 +1034,7 @@ watch(
 .batch-header {
   flex-shrink: 0;
   background: transparent;
-  backdrop-filter: blur(16px);
+  backdrop-filter: blur(calc(16px * var(--glass-blur-strength, 1)));
   border: 1px solid rgba(var(--main-color-rgb), 0.08);
   border-radius: 20px;
   padding: 14px 18px;
@@ -1218,7 +1218,7 @@ watch(
 .chart-row {
   position: relative;
   background: transparent;
-  backdrop-filter: blur(12px);
+  backdrop-filter: blur(calc(12px * var(--glass-blur-strength, 1)));
   border: 1px solid rgba(var(--main-color-rgb), 0.08);
   border-radius: 16px;
   overflow: hidden;
@@ -1342,23 +1342,23 @@ watch(
 /* ===== Dialogs ===== */
 .md3-dialog {
   background: transparent !important;
-  backdrop-filter: blur(24px) !important;
-  -webkit-backdrop-filter: blur(24px) !important;
+  backdrop-filter: blur(calc(24px * var(--glass-blur-strength, 1))) !important;
+  -webkit-backdrop-filter: blur(calc(24px * var(--glass-blur-strength, 1))) !important;
   border: 1px solid rgba(var(--main-color-rgb), 0.08) !important;
   border-radius: 28px !important;
 }
 
 .md3-dialog-full {
   background: rgba(var(--bg-color-rgb), 0.55) !important;
-  backdrop-filter: blur(40px) saturate(160%) !important;
-  -webkit-backdrop-filter: blur(40px) saturate(160%) !important;
+  backdrop-filter: blur(calc(40px * var(--glass-blur-strength, 1))) saturate(160%) !important;
+  -webkit-backdrop-filter: blur(calc(40px * var(--glass-blur-strength, 1))) saturate(160%) !important;
 }
 
 /* Mobile: tone the fullscreen blur down (phone GPUs pay for it continuously). */
 @media (pointer: coarse) {
   .md3-dialog-full {
-    backdrop-filter: blur(14px) saturate(130%) !important;
-    -webkit-backdrop-filter: blur(14px) saturate(130%) !important;
+    backdrop-filter: blur(calc(14px * var(--glass-blur-strength, 1))) saturate(130%) !important;
+    -webkit-backdrop-filter: blur(calc(14px * var(--glass-blur-strength, 1))) saturate(130%) !important;
   }
 }
 

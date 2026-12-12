@@ -1364,7 +1364,7 @@ function resetAndGoChoose() {
 
 .chart-config-panel.wheel-expanded .config-card-wrapper {
   transform: translateX(3px) scale(0.975);
-  filter: brightness(0.87) blur(0.6px);
+  filter: brightness(0.87) blur(calc(0.6px * var(--glass-blur-strength, 1)));
 }
 .chart-config-panel.wheel-expanded:has(:focus-visible:not(.config-title)) .config-card-wrapper {
   transform: none;

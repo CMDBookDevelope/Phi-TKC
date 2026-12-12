@@ -175,6 +175,7 @@ struct AppState {
     stop: CancellationToken,
     assets: PathBuf,
     capabilities: Arc<tokio::sync::OnceCell<Result<Capabilities, ()>>>,
+    audio_formats: Arc<tokio::sync::OnceCell<Vec<&'static str>>>,
     allow_token_change: bool,
     server_id: String,
 }
@@ -200,6 +201,7 @@ impl AppState {
             stop,
             assets,
             capabilities: Arc::default(),
+            audio_formats: Arc::default(),
             allow_token_change: true,
             server_id: format!(
                 "{}-{}-{}",
@@ -687,16 +689,28 @@ async fn webui_options_js() -> impl IntoResponse {
 struct Capabilities {
     encoders: HashMap<String, Vec<String>>,
     sample_counts: Vec<u32>,
+    audio_formats: Vec<&'static str>,
+}
+
+async fn server_audio_formats(state: &AppState) -> &[&'static str] {
+    state.audio_formats.get_or_init(|| async {
+        tokio::task::spawn_blocking(crate::render::webui_audio_formats)
+            .await
+            .unwrap_or_default()
+    }).await
 }
 
 async fn capabilities(State(state): State<AppState>) -> Response {
     // Share discovery between browser tabs. The operation has no user-supplied
     // arguments, and the resulting probe is stable for this server process.
+    let audio_formats = server_audio_formats(&state).await;
     let result = state
         .capabilities
         .get_or_init(|| async {
-            tokio::task::spawn_blocking(|| -> anyhow::Result<Capabilities> {
+            let audio_formats = audio_formats.to_vec();
+            tokio::task::spawn_blocking(move || -> anyhow::Result<Capabilities> {
                 Ok(Capabilities {
+                    audio_formats,
                     encoders: crate::render::webui_encoder_availability()?,
                     sample_counts: crate::gpu_info::query()
                         .map(|support| support.counts)
@@ -800,6 +814,7 @@ async fn ws_loop(
 }
 
 async fn status(State(st): State<AppState>) -> Json<serde_json::Value> {
+    let audio_formats = server_audio_formats(&st).await;
     let jobs = st.jobs.lock().await;
     let running = jobs
         .values()
@@ -812,6 +827,7 @@ async fn status(State(st): State<AppState>) -> Json<serde_json::Value> {
         "name": "Phi-TKC",
         "version": env!("CARGO_PKG_VERSION"),
         "serverId": st.server_id,
+        "audioFormats": audio_formats,
         "busy": running,
         "queued": queued,
         "jobs": jobs.len(),
@@ -883,6 +899,14 @@ fn parse_range(value: &str, total: u64) -> Option<(u64, u64)> {
     Some((start, end.min(total - 1)))
 }
 
+fn artifact_content_type(output: &Path) -> &'static str {
+    match output.extension() {
+        Some(ext) if ext.eq_ignore_ascii_case("mov") => "video/quicktime",
+        Some(ext) if ext.eq_ignore_ascii_case("mp4") => "video/mp4",
+        _ => "application/octet-stream",
+    }
+}
+
 async fn download(
     State(st): State<AppState>,
     UrlPath(id): UrlPath<String>,
@@ -911,19 +935,9 @@ async fn download(
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("output.mp4");
-    // Browsers need a video MIME type to play the file in a <video> tag.
+    // Use the actual container MIME for both inline and attachment responses.
     let inline = query.is_inline();
-    let content_type = if inline
-        && output
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("mov"))
-    {
-        "video/quicktime"
-    } else if inline {
-        "video/mp4"
-    } else {
-        "application/octet-stream"
-    };
+    let content_type = artifact_content_type(output);
     let disposition = if inline {
         format!("inline; filename=\"{name}\"")
     } else {
@@ -1292,6 +1306,12 @@ async fn accept_upload(st: AppState, request: Request) -> UploadResult<String> {
     };
     configure_upload_paths(&mut config.0, &draft.parts)?;
     validate_config(&config.0).map_err(|reason| (StatusCode::BAD_REQUEST, reason))?;
+    let audio = config.0.requested_audio_format().map_err(|reason| (StatusCode::BAD_REQUEST, reason))?;
+    if let Some(format) = audio.lossless_name() {
+        if !server_audio_formats(&st).await.contains(&format) {
+            return Err((StatusCode::BAD_REQUEST, "requested lossless audio format is unavailable on this server"));
+        }
+    }
     // Keep the admission permit and the directory with the blocking operation:
     // an HTTP disconnect or timeout can't clean a ZIP while it is being read,
     // or allow unbounded detached validation operations.
@@ -1461,7 +1481,7 @@ fn build_config(fields: &HashMap<String, String>) -> RenderConfig {
 
     config.target_audio = number("target-audio").map(|v| v as u32).unwrap_or(48000);
     config.audio_format = text("audio-format").unwrap_or("flac").to_owned();
-    config.audio_bit = number("audio-bit").map(|v| v as u32);
+    config.audio_bit = text("audio-bit").map(|v| v.parse::<u32>().unwrap_or(0));
     config.audio_delay_frames = number("audio-delay-frames").map(|v| v as i32).unwrap_or(0);
 
     config.combo = text("combo").unwrap_or("AUTOPLAY").to_owned();
@@ -1560,12 +1580,10 @@ fn validate_config(config: &RenderConfig) -> std::result::Result<(), &'static st
             | "mediacodec"
             | "qualcomm"
             | "mediatek"
-    ) || !matches!(
-        config.audio_format.as_str(),
-        "flac" | "aac" | "opus" | "mp3" | "wav" | "pcm"
     ) {
-        return Err("unsupported encoder or audio format");
+        return Err("unsupported encoder");
     }
+    config.requested_audio_format()?;
     // The renderer interpolates these arguments and then splits on whitespace.
     // Validate each value/slot before the config can reach that code path.
     let mut preset = config.ffmpeg_preset.split_ascii_whitespace();
@@ -1996,7 +2014,7 @@ async fn render_to_private_dir(
         .filter(|&c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
         .take(64)
         .collect();
-    let extension = config.output_extension();
+    let extension = config.output_extension().map_err(anyhow::Error::msg)?;
     let output = directory.path().join(format!(
         "render-{}.{extension}",
         if name.is_empty() { "chart" } else { &name }
@@ -2804,6 +2822,30 @@ mod tests {
             1024
         )
         .is_err());
+    }
+
+    #[test]
+    fn lossless_audio_fields_validate_and_resolve_artifact_mime() {
+        let mut fields = HashMap::from([
+            ("audio-format".to_owned(), "lpcm".to_owned()),
+            ("audio-bit".to_owned(), "32".to_owned()),
+        ]);
+        let config = build_config(&fields);
+        assert!(validate_config(&config).is_ok());
+        assert_eq!(config.output_extension(), Ok("mov"));
+        for invalid in ["24.5", "32.0", "no", "20"] {
+            fields.insert("audio-bit".into(), invalid.into());
+            assert!(validate_config(&build_config(&fields)).is_err());
+        }
+        fields.insert("audio-format".into(), "alac".into());
+        fields.insert("audio-bit".into(), "24".into());
+        assert!(validate_config(&build_config(&fields)).is_err());
+        fields.remove("audio-bit");
+        let config = build_config(&fields);
+        assert!(validate_config(&config).is_ok());
+        assert_eq!(config.output_extension(), Ok("mov"));
+        assert_eq!(artifact_content_type(Path::new("render.mov")), "video/quicktime");
+        assert_eq!(artifact_content_type(Path::new("render.mp4")), "video/mp4");
     }
 
     #[test]
