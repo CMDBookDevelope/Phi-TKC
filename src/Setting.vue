@@ -31,6 +31,7 @@ en:
       limitInvalid: "Enter a whole number from {min} to {max} KB."
       limitFailed: "Could not save the log limit: {error}"
       share: "Share Log"
+      shareCrash: "Share Previous Crash Log"
       shareFailed: "Could not share a log: {error}"
     server:
       label: "Render server"
@@ -135,6 +136,7 @@ zh-CN:
       limitInvalid: "请输入 {min} 到 {max} KB 之间的整数。"
       limitFailed: "无法保存日志上限：{error}"
       share: "分享日志"
+      shareCrash: "分享上次崩溃日志"
       shareFailed: "无法分享日志：{error}"
     server:
       label: "渲染服务器"
@@ -646,7 +648,7 @@ async function shareLog() {
   shareLogBusy.value = true;
   shareLogError.value = '';
   try {
-    await exportMobileLog(false);
+    await exportMobileLog(mobileLoggingStatus.value?.previousCrash === true);
   } catch (error) {
     shareLogError.value = t('settings.logging.shareFailed', { error: String(error) });
   } finally {
@@ -754,7 +756,7 @@ onMounted(() => {
               prepend-icon="mdi-share-variant"
               :disabled="shareLogBusy || !loggingStatus"
               @click="shareLog">
-              {{ t('settings.logging.share') }}
+              {{ t(mobileLoggingStatus?.previousCrash ? 'settings.logging.shareCrash' : 'settings.logging.share') }}
             </v-btn>
           </div>
           <p v-if="logLimitSaved !== undefined" class="server-status ok" role="status">

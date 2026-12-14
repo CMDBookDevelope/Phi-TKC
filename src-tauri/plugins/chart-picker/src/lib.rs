@@ -12,6 +12,21 @@ tauri::ios_plugin_binding!(init_plugin_chart_picker);
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub struct ChartPicker<R: Runtime>(tauri::plugin::PluginHandle<R>);
 
+#[cfg(target_os = "android")]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AndroidExitInfo {
+    pub crashed: bool,
+    #[serde(default)]
+    pub interrupted: bool,
+    pub cause: Option<String>,
+    pub reason: Option<i32>,
+    pub status: Option<i32>,
+    pub timestamp_ms: Option<i64>,
+    pub description: Option<String>,
+    pub trace: Option<String>,
+}
+
 #[cfg(any(target_os = "android", target_os = "ios"))]
 impl<R: Runtime> ChartPicker<R> {
     pub fn share_log(
@@ -33,10 +48,10 @@ impl<R: Runtime> ChartPicker<R> {
         &self,
         pid: i32,
         started_at_ms: i64,
-    ) -> Result<Option<bool>, tauri::plugin::mobile::PluginInvokeError> {
+    ) -> Result<Option<AndroidExitInfo>, tauri::plugin::mobile::PluginInvokeError> {
         #[derive(serde::Deserialize)]
         struct Response {
-            value: Option<bool>,
+            value: Option<AndroidExitInfo>,
         }
         self.0
             .run_mobile_plugin(

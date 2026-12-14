@@ -5,18 +5,21 @@ use std::{
     fs::File,
     os::{fd::AsRawFd, raw::c_void},
     ptr,
+    time::{Duration, Instant},
 };
 
-const COLOR_FORMAT_SURFACE: i32 = 0x7F000789;
+#[path = "android_media_io.rs"]
+mod io;
+use io::{decode_dequeue, input_chunk_len, pcm_time_us, Dequeue};
+
 const COLOR_FORMAT_SEMI_PLANAR: i32 = 21;
 
+const BUFFER_FLAG_KEY_FRAME: u32 = 1;
 const BUFFER_FLAG_CODEC_CONFIG: u32 = 2;
-const BUFFER_FLAG_PARTIAL_FRAME: u32 = 8;
 const BUFFER_FLAG_END_OF_STREAM: u32 = 4;
 
-const INFO_TRY_AGAIN_LATER: isize = -1;
-const INFO_OUTPUT_FORMAT_CHANGED: isize = -2;
-const INFO_OUTPUT_BUFFERS_CHANGED: isize = -3;
+const CODEC_POLL_US: i64 = 8_000;
+const CODEC_TIMEOUT: Duration = Duration::from_secs(10);
 
 const CONFIGURE_FLAG_ENCODE: u32 = 1;
 
@@ -88,7 +91,6 @@ extern "C" {
     ) -> i32;
     fn AMediaCodec_start(codec: *mut AMediaCodec) -> i32;
     fn AMediaCodec_stop(codec: *mut AMediaCodec) -> i32;
-    fn AMediaCodec_flush(codec: *mut AMediaCodec) -> i32;
     fn AMediaCodec_delete(codec: *mut AMediaCodec) -> i32;
     fn AMediaCodec_getInputBuffer(codec: *mut AMediaCodec, idx: usize, out_size: *mut usize) -> *mut u8;
     fn AMediaCodec_getOutputBuffer(codec: *mut AMediaCodec, idx: usize, out_size: *mut usize) -> *mut u8;
@@ -96,9 +98,9 @@ extern "C" {
     fn AMediaCodec_queueInputBuffer(
         codec: *mut AMediaCodec,
         idx: usize,
-        offset: usize,
+        offset: isize,
         size: usize,
-        time: i64,
+        time: u64,
         flags: u32,
     ) -> i32;
     fn AMediaCodec_dequeueOutputBuffer(
@@ -304,13 +306,15 @@ pub struct Encoder {
     codec: *mut AMediaCodec,
     width: u32,
     height: u32,
-    strided: bool,
-    pending: Vec<(Vec<u8>, i64, u32)>,
+    pcm_sample_rate: Option<u32>,
+    ready: Vec<EncodedPacket>,
+    last_input_end_us: u64,
+    eos_sent: bool,
+    eos_seen: bool,
     format: Option<TrackFormat>,
     first_config: Option<Vec<u8>>,
     first_buffer_size: Option<usize>,
     hdr: Option<Transfer>,
-    frames_in: u64,
 }
 
 pub struct EncodedPacket {
@@ -419,17 +423,20 @@ impl Encoder {
             codec,
             width,
             height,
-            strided: true,
-            pending: Vec::new(),
+            pcm_sample_rate: None,
+            ready: Vec::new(),
+            last_input_end_us: 0,
+            eos_sent: false,
+            eos_seen: false,
             format: None,
             first_config: None,
             first_buffer_size: None,
             hdr,
-            frames_in: 0,
         })
     }
 
     pub fn audio(sample_rate: u32, channels: u32, bitrate: u32) -> Result<Self> {
+        anyhow::ensure!(sample_rate > 0 && channels > 0, "invalid AAC sample rate or channel count");
         let mime = cstr("audio/mp4a-latm");
         let codec = unsafe { AMediaCodec_createEncoderByType(mime.as_ptr()) };
         if codec.is_null() {
@@ -447,14 +454,15 @@ impl Encoder {
         let key_channels = cstr("channel-count");
         let key_bitrate = cstr("bitrate");
         let key_profile = cstr("aac-profile");
-        let key_format = cstr("color-format");
+        let key_format = cstr("pcm-encoding");
         unsafe {
             AMediaFormat_setString(format, key_mime.as_ptr(), mime.as_ptr());
             AMediaFormat_setInt32(format, key_rate.as_ptr(), sample_rate as i32);
             AMediaFormat_setInt32(format, key_channels.as_ptr(), channels as i32);
             AMediaFormat_setInt32(format, key_bitrate.as_ptr(), bitrate as i32);
             AMediaFormat_setInt32(format, key_profile.as_ptr(), 2);
-            AMediaFormat_setInt32(format, key_format.as_ptr(), 1);
+            // Android AudioFormat.ENCODING_PCM_16BIT.
+            AMediaFormat_setInt32(format, key_format.as_ptr(), 2);
         }
         let status = unsafe {
             AMediaCodec_configure(codec, format, ptr::null_mut(), ptr::null_mut(), CONFIGURE_FLAG_ENCODE)
@@ -462,14 +470,14 @@ impl Encoder {
         unsafe {
             AMediaFormat_delete(format);
         }
-        if status < 0 {
+        if status != 0 {
             unsafe {
                 AMediaCodec_delete(codec);
             }
             bail!("failed to configure the AAC encoder (status {status})")
         }
         let status = unsafe { AMediaCodec_start(codec) };
-        if status < 0 {
+        if status != 0 {
             unsafe {
                 AMediaCodec_delete(codec);
             }
@@ -479,13 +487,15 @@ impl Encoder {
             codec,
             width: channels,
             height: 16,
-            strided: false,
-            pending: Vec::new(),
+            pcm_sample_rate: Some(sample_rate),
+            ready: Vec::new(),
+            last_input_end_us: 0,
+            eos_sent: false,
+            eos_seen: false,
             format: None,
             first_config: None,
             first_buffer_size: None,
             hdr: None,
-            frames_in: 0,
         })
     }
 
@@ -495,10 +505,6 @@ impl Encoder {
 
     pub fn height(&self) -> u32 {
         self.height
-    }
-
-    pub fn queued(&self) -> usize {
-        self.pending.len()
     }
 
     pub fn take_format(&mut self) -> Option<TrackFormat> {
@@ -532,80 +538,100 @@ impl Encoder {
         format!("{width}x{height} color-format={color} keys={detail}")
     }
 
-    pub fn submit(&mut self, data: &[u8], time_us: i64, keyframe: bool) -> Result<()> {
-        if self.strided {
+    pub fn submit(&mut self, data: &[u8], time_us: i64, _keyframe: bool) -> Result<()> {
+        anyhow::ensure!(
+            !self.codec.is_null() && !self.eos_sent && !self.eos_seen,
+            "cannot submit to a stopped encoder or after end of stream"
+        );
+        let time_us = u64::try_from(time_us).context("encoder input timestamp is negative")?;
+        let pcm_frame_bytes = self.pcm_sample_rate.map(|_| self.width as usize * 2);
+        if let Some(frame_bytes) = pcm_frame_bytes {
+            anyhow::ensure!(
+                data.len() % frame_bytes == 0,
+                "AAC input is not aligned to a PCM frame"
+            );
+        } else {
             let bytes_per_pair = if self.hdr.is_some() { 6 } else { 3 };
-            let expected = self.width as usize * self.height as usize / 2 * bytes_per_pair;
-            if data.len() != expected {
-                bail!("frame payload is {} bytes, expected {expected} for {}x{}", data.len(), self.width, self.height);
-            }
+            let expected = (self.width as usize)
+                .checked_mul(self.height as usize)
+                .and_then(|pixels| (pixels / 2).checked_mul(bytes_per_pair))
+                .context("video frame size overflows")?;
+            anyhow::ensure!(
+                data.len() == expected,
+                "frame payload is {} bytes, expected {expected} for {}x{}",
+                data.len(),
+                self.width,
+                self.height
+            );
         }
-        self.pending.push((data.to_vec(), time_us, if keyframe { 1 } else { 0 }));
-        self.frames_in += 1;
-        self.pump()
-    }
 
-    fn pump(&mut self) -> Result<()> {
-        while let Some((data, time_us, flags)) = self.pending.first().cloned() {
-            let mut written = 0usize;
-            while written < data.len() {
-                let idx = unsafe { AMediaCodec_dequeueInputBuffer(self.codec, 8_000) };
-                if idx == INFO_TRY_AGAIN_LATER {
-                    break;
-                }
-                if idx < 0 {
-                    bail!("failed to dequeue an encoder input buffer (status {idx})")
-                }
-                let idx = idx as usize;
-                let mut size = 0usize;
-                let buffer = unsafe { AMediaCodec_getInputBuffer(self.codec, idx, &mut size) };
-                if buffer.is_null() {
-                    bail!("encoder returned a null input buffer")
-                }
-                if size == 0 {
-                    bail!("encoder returned an empty input buffer")
-                }
-                if self.first_buffer_size.is_none() {
-                    self.first_buffer_size = Some(size);
-                    crate::android_uri::debug_log(&format!(
-                        "encoder: input buffer size {size}, frame size {}",
-                        data.len()
-                    ));
-                }
-                if self.hdr.is_some() && size < data.len() {
-                    bail!("Android HDR encoder returned a {size}-byte input buffer for a {}-byte P010 frame. Try a different resolution or choose SDR.", data.len());
-                }
-                let chunk = size.min(data.len() - written);
-                unsafe {
-                    ptr::copy_nonoverlapping(data.as_ptr().add(written), buffer, chunk);
-                }
-                let partial = if written + chunk < data.len() {
-                    BUFFER_FLAG_PARTIAL_FRAME
-                } else {
-                    0
-                };
-                let stamp = if written == 0 { time_us } else { 0 };
-                let status = unsafe {
-                    AMediaCodec_queueInputBuffer(
-                        self.codec,
-                        idx,
-                        0,
-                        chunk,
-                        stamp,
-                        flags | partial,
-                    )
-                };
-                if status < 0 {
-                    bail!("failed to queue an encoder input buffer (status {status})")
-                }
-                written += chunk;
+        let mut written = 0;
+        while written < data.len() {
+            let idx = self.wait_for_input("accepting input")?;
+            let mut capacity = 0;
+            let buffer = unsafe { AMediaCodec_getInputBuffer(self.codec, idx, &mut capacity) };
+            anyhow::ensure!(
+                !buffer.is_null(),
+                "encoder returned a null input buffer (index {idx})"
+            );
+            if self.first_buffer_size.is_none() {
+                self.first_buffer_size = Some(capacity);
+                crate::android_uri::debug_log(&format!(
+                    "encoder: input buffer size {capacity}, frame size {}",
+                    data.len()
+                ));
             }
-            if written < data.len() {
-                break;
-            }
-            self.pending.remove(0);
+            let count = input_chunk_len(data.len() - written, capacity, pcm_frame_bytes)
+                .with_context(|| match pcm_frame_bytes {
+                    Some(frame_bytes) => format!(
+                        "AAC encoder returned a {capacity}-byte input buffer for {frame_bytes}-byte PCM frames"
+                    ),
+                    None => format!(
+                        "Android {} encoder returned a {capacity}-byte input buffer for a {}-byte frame. Try a different resolution or codec.",
+                        if self.hdr.is_some() { "P010" } else { "NV12" }, data.len()
+                    ),
+                })?;
+            let (stamp, end_stamp) = match (self.pcm_sample_rate, pcm_frame_bytes) {
+                (Some(rate), Some(frame_bytes)) => (
+                    pcm_time_us(time_us, written, frame_bytes, rate)
+                        .context("AAC timestamp overflows")?,
+                    pcm_time_us(time_us, written + count, frame_bytes, rate)
+                        .context("AAC timestamp overflows")?,
+                ),
+                _ => (time_us, time_us),
+            };
+            let status = unsafe {
+                ptr::copy_nonoverlapping(data.as_ptr().add(written), buffer, count);
+                // The codec controls keyframes through its configured I-frame interval.
+                AMediaCodec_queueInputBuffer(self.codec, idx, 0, count, stamp, 0)
+            };
+            anyhow::ensure!(
+                status == 0,
+                "failed to queue an encoder input buffer (status {status})"
+            );
+            written += count;
+            self.last_input_end_us = end_stamp;
         }
         Ok(())
+    }
+
+    fn wait_for_input(&mut self, stage: &str) -> Result<usize> {
+        let deadline = Instant::now() + CODEC_TIMEOUT;
+        while Instant::now() < deadline {
+            let result = unsafe { AMediaCodec_dequeueInputBuffer(self.codec, 0) };
+            match decode_dequeue(result, false) {
+                Ok(Dequeue::Buffer(idx)) => return Ok(idx),
+                Ok(Dequeue::TryAgain) => {
+                    // The codec can hold back input slots until it gets output buffers back.
+                    self.poll_output(CODEC_POLL_US)?;
+                    anyhow::ensure!(!self.eos_seen, "encoder produced EOS while {stage}");
+                }
+                _ => bail!(
+                    "failed to dequeue an encoder input buffer while {stage} (status {result})"
+                ),
+            }
+        }
+        bail!("encoder stalled while {stage}")
     }
 
     fn update_output_format(&mut self) -> Result<()> {
@@ -658,142 +684,114 @@ impl Encoder {
         Ok(())
     }
 
-    pub fn drain(&mut self) -> Result<Vec<EncodedPacket>> {
-        let mut out = Vec::new();
-        loop {
-            let mut info = BufferInfo::default();
-            let idx = unsafe { AMediaCodec_dequeueOutputBuffer(self.codec, &mut info, 0) };
-            if idx == INFO_TRY_AGAIN_LATER {
-                break;
-            }
-            if idx == INFO_OUTPUT_BUFFERS_CHANGED {
-                continue;
-            }
-            if idx == INFO_OUTPUT_FORMAT_CHANGED {
+    // Returns false when the codec currently has no more output or has reached EOS.
+    fn poll_output(&mut self, timeout_us: i64) -> Result<bool> {
+        if self.eos_seen {
+            return Ok(false);
+        }
+        let mut info = BufferInfo::default();
+        let result = unsafe { AMediaCodec_dequeueOutputBuffer(self.codec, &mut info, timeout_us) };
+        match decode_dequeue(result, true) {
+            Ok(Dequeue::TryAgain) => return Ok(false),
+            Ok(Dequeue::BuffersChanged) => return Ok(true),
+            Ok(Dequeue::FormatChanged) => {
                 self.update_output_format()?;
-                continue;
+                return Ok(true);
             }
-            if idx < 0 {
-                bail!("failed to dequeue an encoder output buffer (status {idx})")
-            }
-            let idx = idx as usize;
-            let mut size = 0usize;
-            let buffer = unsafe { AMediaCodec_getOutputBuffer(self.codec, idx, &mut size) };
-            if !buffer.is_null() && info.size > 0 {
-                let offset = info.offset as usize;
-                let len = info.size as usize;
-                if offset + len <= size {
-                    let data = unsafe {
-                        std::slice::from_raw_parts(buffer.add(offset), len).to_vec()
-                    };
-                    let config = info.flags & BUFFER_FLAG_CODEC_CONFIG != 0;
-                    if config {
-                        if self.first_config.is_none() {
-                            self.first_config = Some(data);
-                        }
-                    } else {
-                        out.push(EncodedPacket {
-                            data,
-                            time_us: info.presentation_time_us,
-                            keyframe: info.flags & 1 != 0,
-                            config: false,
-                        });
-                    }
-                }
-            }
-            unsafe {
-                AMediaCodec_releaseOutputBuffer(self.codec, idx, false);
-            }
-            if info.flags & BUFFER_FLAG_END_OF_STREAM != 0 {
-                break;
-            }
-        }
-        Ok(out)
-    }
-
-    pub fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
-        let mut out = Vec::new();
-        if self.hdr.is_some() {
-            let start = std::time::Instant::now();
-            while !self.pending.is_empty() {
-                self.pump()?;
-                out.extend(self.drain()?);
-                if start.elapsed() > std::time::Duration::from_secs(10) {
-                    bail!("Android HDR encoder stalled while accepting P010 input");
-                }
-            }
-        }
-        let mut idle = 0;
-        loop {
-            let idx = unsafe { AMediaCodec_dequeueInputBuffer(self.codec, 8_000) };
-            if idx >= 0 {
-                let idx = idx as usize;
-                let status = unsafe {
-                    AMediaCodec_queueInputBuffer(self.codec, idx, 0, 0, 0, BUFFER_FLAG_END_OF_STREAM)
-                };
-                if status < 0 {
-                    bail!("failed to signal end of stream to the encoder (status {status})")
-                }
-                break;
-            }
-            idle += 1;
-            if idle > 200 {
-                break;
-            }
-        }
-        loop {
-            let mut info = BufferInfo::default();
-            let idx = unsafe { AMediaCodec_dequeueOutputBuffer(self.codec, &mut info, 10_000) };
-            if idx == INFO_TRY_AGAIN_LATER {
-                if idle > 200 {
-                    break;
-                }
-                idle += 1;
-                continue;
-            }
-            if idx == INFO_OUTPUT_BUFFERS_CHANGED {
-                continue;
-            }
-            if idx == INFO_OUTPUT_FORMAT_CHANGED {
-                self.update_output_format()?;
-                continue;
-            }
-            if idx < 0 {
-                bail!("failed to drain the encoder tail (status {idx})")
-            }
-            let idx = idx as usize;
-            let mut size = 0usize;
-            let buffer = unsafe { AMediaCodec_getOutputBuffer(self.codec, idx, &mut size) };
-            let mut eos = false;
-            if !buffer.is_null() && info.size > 0 {
-                let offset = info.offset as usize;
-                let len = info.size as usize;
-                if offset + len <= size {
-                    let data =
-                        unsafe { std::slice::from_raw_parts(buffer.add(offset), len).to_vec() };
+            Err(status) => bail!("failed to dequeue an encoder output buffer (status {status})"),
+            Ok(Dequeue::Buffer(idx)) => {
+                let copied = self.copy_output(idx, &info);
+                let release_status =
+                    unsafe { AMediaCodec_releaseOutputBuffer(self.codec, idx, false) };
+                let data = copied?;
+                anyhow::ensure!(
+                    release_status == 0,
+                    "failed to release an encoder output buffer (status {release_status})"
+                );
+                if let Some(data) = data {
                     if info.flags & BUFFER_FLAG_CODEC_CONFIG != 0 {
                         if self.first_config.is_none() {
                             self.first_config = Some(data);
                         }
                     } else {
-                        out.push(EncodedPacket {
+                        self.ready.push(EncodedPacket {
                             data,
                             time_us: info.presentation_time_us,
-                            keyframe: info.flags & 1 != 0,
+                            keyframe: info.flags & BUFFER_FLAG_KEY_FRAME != 0,
                             config: false,
                         });
                     }
                 }
             }
-            eos = info.flags & BUFFER_FLAG_END_OF_STREAM != 0;
-            unsafe {
-                AMediaCodec_releaseOutputBuffer(self.codec, idx, false);
-            }
-            if eos {
-                break;
-            }
         }
-        Ok(out)
+        self.eos_seen = info.flags & BUFFER_FLAG_END_OF_STREAM != 0;
+        Ok(!self.eos_seen)
+    }
+
+    fn copy_output(&self, idx: usize, info: &BufferInfo) -> Result<Option<Vec<u8>>> {
+        let len = usize::try_from(info.size).context("encoder output size is negative")?;
+        if len == 0 {
+            return Ok(None);
+        }
+        // The NDK pointer already addresses the payload. BufferInfo.offset and the
+        // out_size of getOutputBuffer are invalid through API 35. Use BufferInfo.size.
+        let buffer = unsafe { AMediaCodec_getOutputBuffer(self.codec, idx, ptr::null_mut()) };
+        anyhow::ensure!(
+            !buffer.is_null(),
+            "encoder returned a null pointer for {len} output bytes"
+        );
+        let mut data = Vec::new();
+        data.try_reserve_exact(len)
+            .context("failed to allocate encoder output buffer")?;
+        data.extend_from_slice(unsafe { std::slice::from_raw_parts(buffer, len) });
+        Ok(Some(data))
+    }
+
+    pub fn drain(&mut self) -> Result<Vec<EncodedPacket>> {
+        anyhow::ensure!(!self.codec.is_null(), "cannot drain a stopped encoder");
+        let deadline = Instant::now() + CODEC_TIMEOUT;
+        while self.poll_output(0)? {
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "encoder did not finish draining available output"
+            );
+        }
+        Ok(std::mem::take(&mut self.ready))
+    }
+
+    pub fn flush(&mut self) -> Result<Vec<EncodedPacket>> {
+        anyhow::ensure!(!self.codec.is_null(), "cannot flush a stopped encoder");
+        if !self.eos_sent {
+            anyhow::ensure!(
+                !self.eos_seen,
+                "encoder produced EOS before it was signaled"
+            );
+            let idx = self.wait_for_input("waiting to signal end of stream")?;
+            let status = unsafe {
+                AMediaCodec_queueInputBuffer(
+                    self.codec,
+                    idx,
+                    0,
+                    0,
+                    self.last_input_end_us,
+                    BUFFER_FLAG_END_OF_STREAM,
+                )
+            };
+            anyhow::ensure!(
+                status == 0,
+                "failed to signal end of stream to the encoder (status {status})"
+            );
+            self.eos_sent = true;
+        }
+        let deadline = Instant::now() + CODEC_TIMEOUT;
+        while !self.eos_seen && Instant::now() < deadline {
+            self.poll_output(CODEC_POLL_US)?;
+        }
+        anyhow::ensure!(
+            self.eos_seen,
+            "encoder stalled waiting for end of output stream"
+        );
+        Ok(std::mem::take(&mut self.ready))
     }
 
     pub fn release(&mut self) {
@@ -825,7 +823,6 @@ pub struct Muxer {
     stopped: bool,
     video_samples: u64,
     audio_samples: u64,
-    unknown_samples: u64,
 }
 
 impl Muxer {
@@ -847,7 +844,6 @@ impl Muxer {
             stopped: false,
             video_samples: 0,
             audio_samples: 0,
-            unknown_samples: 0,
         })
     }
 
@@ -881,7 +877,7 @@ impl Muxer {
             bail!("cannot start the muxer without any track")
         }
         let status = unsafe { AMediaMuxer_start(self.muxer) };
-        if status < 0 {
+        if status != 0 {
             bail!("failed to start the MP4 muxer (status {status})")
         }
         self.started = true;
@@ -907,61 +903,68 @@ impl Muxer {
         time_us: i64,
         keyframe: bool,
     ) -> Result<()> {
-        if !self.started || self.stopped {
-            crate::android_uri::debug_log(&format!(
-                "muxer: dropping sample for track {track} (started={} stopped={})",
-                self.started, self.stopped
-            ));
-            return Ok(());
-        }
-        if Some(track) == self.video_track {
-            self.video_samples += 1;
-        } else if Some(track) == self.audio_track {
-            self.audio_samples += 1;
-        } else {
-            self.unknown_samples += 1;
-        }
+        anyhow::ensure!(
+            self.started && !self.stopped,
+            "cannot write to an inactive MP4 muxer"
+        );
+        anyhow::ensure!(
+            Some(track) == self.video_track || Some(track) == self.audio_track,
+            "cannot write to unknown MP4 track {track}"
+        );
         let info = BufferInfo {
             offset: 0,
-            size: data.len() as i32,
+            size: i32::try_from(data.len()).context("MP4 sample is too large")?,
             presentation_time_us: time_us,
-            flags: if keyframe { 1 } else { 0 },
+            flags: if keyframe { BUFFER_FLAG_KEY_FRAME } else { 0 },
         };
-        let status = unsafe {
-            AMediaMuxer_writeSampleData(self.muxer, track, data.as_ptr(), &info)
-        };
-        if status < 0 {
-            bail!("failed to write a sample into the MP4 muxer (status {status})")
+        let status =
+            unsafe { AMediaMuxer_writeSampleData(self.muxer, track, data.as_ptr(), &info) };
+        anyhow::ensure!(
+            status == 0,
+            "failed to write a sample into the MP4 muxer (status {status})"
+        );
+        if Some(track) == self.video_track {
+            self.video_samples += 1;
+        } else {
+            self.audio_samples += 1;
         }
         Ok(())
     }
 
     pub fn finish(&mut self) -> Result<()> {
+        if self.stopped {
+            return Ok(());
+        }
         crate::android_uri::debug_log(&format!(
-            "muxer: finish video={} audio={} unknown={} tracks video={:?} audio={:?} started={}",
+            "muxer: finish video={} audio={} tracks video={:?} audio={:?} started={}",
             self.video_samples,
             self.audio_samples,
-            self.unknown_samples,
             self.video_track,
             self.audio_track,
             self.started
         ));
-        if self.stopped {
-            return Ok(());
-        }
         self.stopped = true;
+        let (mut stop_status, mut delete_status) = (0, 0);
         if !self.muxer.is_null() {
             if self.started {
-                unsafe {
-                    AMediaMuxer_stop(self.muxer);
-                }
+                stop_status = unsafe { AMediaMuxer_stop(self.muxer) };
             }
-            unsafe {
-                AMediaMuxer_delete(self.muxer);
-            }
+            delete_status = unsafe { AMediaMuxer_delete(self.muxer) };
             self.muxer = ptr::null_mut();
         }
-        let _ = self.file.sync_all();
+        anyhow::ensure!(
+            stop_status == 0,
+            "failed to stop the MP4 muxer (status {stop_status})"
+        );
+        anyhow::ensure!(
+            delete_status == 0,
+            "failed to delete the MP4 muxer (status {delete_status})"
+        );
+        if self.started {
+            self.file
+                .sync_all()
+                .context("failed to sync the MP4 file")?;
+        }
         Ok(())
     }
 }
@@ -970,13 +973,4 @@ impl Drop for Muxer {
     fn drop(&mut self) {
         let _ = self.finish();
     }
-}
-
-pub fn pcm_f32_to_i16(samples: &[f32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(samples.len() * 2);
-    for sample in samples {
-        let value = (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16;
-        out.extend_from_slice(&value.to_le_bytes());
-    }
-    out
 }

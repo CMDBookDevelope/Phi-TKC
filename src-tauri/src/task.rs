@@ -187,6 +187,7 @@ impl Task {
             let _output = worker_output;
             let _runtime = runtime.enter();
             let result = crate::mobile_diagnostics::catch_recoverable(std::panic::AssertUnwindSafe(|| {
+                let _diagnostic = crate::mobile_diagnostics::RenderDiagnosticGuard::begin();
                 let _graphics = loop {
                     if let Some(guard) = crate::common::NativeGraphicsGuard::try_acquire() {
                         break guard;

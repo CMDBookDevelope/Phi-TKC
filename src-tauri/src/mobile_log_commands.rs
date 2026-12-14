@@ -24,8 +24,22 @@ fn initialize(app: AppHandle) -> Result<(), String> {
             .state::<ChartPicker<tauri::Wry>>()
             .previous_exit_reason(pid, started)
         {
-            Ok(Some(true)) => Some(diagnostics::PreviousExit::Crash),
-            Ok(Some(false)) => Some(diagnostics::PreviousExit::NotCrash),
+            Ok(Some(info)) if info.crashed || info.interrupted => {
+                let detail = diagnostics::ExitDetails {
+                    cause: info.cause,
+                    reason: info.reason,
+                    status: info.status,
+                    timestamp_ms: info.timestamp_ms,
+                    description: info.description,
+                    trace: info.trace,
+                };
+                Some(if info.crashed {
+                    diagnostics::PreviousExit::Crash(detail)
+                } else {
+                    diagnostics::PreviousExit::Interrupted(detail)
+                })
+            }
+            Ok(Some(_)) => Some(diagnostics::PreviousExit::NotCrash),
             Ok(None) => None,
             Err(error) => {
                 log::warn!("Android exit history unavailable: {error}");

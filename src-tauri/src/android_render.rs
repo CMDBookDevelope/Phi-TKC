@@ -20,7 +20,9 @@ pub(crate) fn prores_availability(transfer: Option<Transfer>) -> Result<Vec<&'st
 }
 
 use crate::{
-    android_media::{pcm_f32_to_i16, Encoder, Muxer},
+    android_media::{Encoder, Muxer},
+    android_uri::debug_log,
+    mobile_diagnostics::record_render_stage,
     render::{build_player, stereo_gains, stereo_pan, RenderParams},
 };
 use anyhow::{bail, Context, Result};
@@ -57,6 +59,11 @@ use std::{
 
 const SAMPLE_RATE: usize = 44100;
 
+fn render_stage(message: &str) {
+    record_render_stage(message);
+    debug_log(message);
+}
+
 pub fn build_conf(width: u32, height: u32) -> Conf {
     Conf {
         window_title: "Phi-TK".to_string(),
@@ -87,6 +94,7 @@ pub fn run(
     let cancel = request.request_cancel.clone();
     let mut request = request;
     let _log = crate::android_uri::start_render_log(request.output_path.with_extension("log"));
+    render_stage("initializing Vulkan");
     request.output_path = output.path().to_owned();
     normalize_config(&mut request.params.config)?;
     let (vw, vh) = request.params.config.output_resolution()?;
@@ -160,6 +168,14 @@ async fn render_async(
     let prores = crate::render::prores_profile(&params.config.video_codec);
     let alpha = prores.is_some_and(|profile| profile.alpha);
     let (game_width, game_height) = params.config.canvas_resolution()?;
+    let texture_limit = miniquad_context()
+        .vulkan_context()
+        .context("Vulkan context unavailable for Android rendering")?
+        .max_texture_size;
+    anyhow::ensure!(
+        vw <= texture_limit && vh <= texture_limit,
+        "Android output {vw}x{vh} exceeds the GPU's {texture_limit}-pixel texture limit"
+    );
     let path = params.path.clone();
     let font = FontArc::try_from_vec(load_file("font.ttf").await?)?;
     let mut painter = TextPainter::new(font);
@@ -238,14 +254,22 @@ async fn render_async(
     }
     let audio_buffer_length = video_length + audio_delay.abs();
     let mixing_s = mark!("mixing");
+    render_stage("mixing audio");
     on_progress(crate::common::RenderProgress::Mixing(0.0));
-    let mut output = vec![0.0_f32; (audio_buffer_length * SAMPLE_RATE as f64).ceil() as usize * 2];
+    let samples = ((audio_buffer_length * SAMPLE_RATE as f64).ceil() as usize)
+        .checked_mul(2)
+        .context("mixed audio sample count overflow")?;
+    let mut output = Vec::<f32>::new();
+    output
+        .try_reserve_exact(samples)
+        .context("allocating mixed audio")?;
+    output.resize(samples, 0.0);
 
     let ratio = 1.0 / SAMPLE_RATE as f64;
     let music_start = Instant::now();
     if volume_music != 0.0 {
         let pos = O - chart.offset.min(0.) as f64 + audio_delay;
-        let start_index = (pos * SAMPLE_RATE as f64).round() as usize * 2;
+        let start_index = ((pos * SAMPLE_RATE as f64).round() as usize).saturating_mul(2);
         if start_index < output.len() {
             let output_ptr = output.as_mut_ptr();
             let max_i = (output.len() - start_index) / 2;
@@ -253,6 +277,9 @@ async fn render_async(
             let mut time = 0.0_f64;
             let mut next_mix_progress = 0.1_f32;
             for i in 0..effective {
+                if i % 16_384 == 0 {
+                    check_cancel()?;
+                }
                 let frame = music.sample(time as f32).unwrap_or_default();
                 unsafe {
                     let idx = start_index + i * 2;
@@ -272,7 +299,7 @@ async fn render_async(
 
     info!("music Time:{:?}", music_start.elapsed());
     let mut place = |pos: f64, clip: &AudioClip, volume: f32, pan: f32| {
-        let position = (pos * SAMPLE_RATE as f64).round() as usize * 2;
+        let position = ((pos * SAMPLE_RATE as f64).round() as usize).saturating_mul(2);
         if position >= output.len() {
             return 0;
         }
@@ -309,6 +336,9 @@ async fn render_async(
             let mut note_offset = 0;
             for line in chart.lines.iter() {
                 for (note_index, note) in line.notes.iter().enumerate() {
+                    if note_index % 256 == 0 {
+                        check_cancel()?;
+                    }
                     if note.fake {
                         continue;
                     }
@@ -332,54 +362,42 @@ async fn render_async(
     info!("Ending music start: {:.6}s", pos);
     if params.config.ending_length > 0.1 {
         while place(pos, &ending, volume_music, 0.0) != 0 {
+            check_cancel()?;
             pos += ending.length() as f64;
         }
     }
     check_cancel()?;
 
+    drop((ending, sfx_click, sfx_drag, sfx_flick));
     let sample_rate = params.config.target_audio.max(8000) as usize;
-    let pcm = resample_pcm(&output, SAMPLE_RATE, sample_rate, |fraction| {
-        on_progress(crate::common::RenderProgress::Mixing(0.9 + 0.09 * fraction));
-    });
-    on_progress(crate::common::RenderProgress::Mixing(0.995));
-    let pcm16 = pcm_f32_to_i16(&pcm);
-    info!(
-        "audio ready: {} samples @ {} Hz ({:.1}s)",
-        pcm.len() / 2,
+    let ss = if params.config.disable_loading { O } else { 0.1 };
+    let first_frame = (ss * sample_rate as f64).round() as usize;
+    let last_frame = (video_length * sample_rate as f64) as usize;
+    render_stage("resampling mixed audio");
+    let pcm16 = resample_pcm16(
+        &output,
+        SAMPLE_RATE,
         sample_rate,
-        pcm.len() as f64 / 2. / sample_rate as f64
+        first_frame..last_frame,
+        |fraction| {
+            check_cancel()?;
+            on_progress(crate::common::RenderProgress::Mixing(0.9 + 0.09 * fraction));
+            Ok(())
+        },
+    )?;
+    drop(output);
+    on_progress(crate::common::RenderProgress::Mixing(0.995));
+    let stage = format!(
+        "mixed PCM ready: {} frames @ {sample_rate} Hz ({} bytes)",
+        pcm16.len() / 4,
+        pcm16.len()
     );
+    render_stage(&stage);
     on_progress(crate::common::RenderProgress::Mixing(1.0));
     on_progress(crate::common::RenderProgress::Preparing);
 
-    let ss = if params.config.disable_loading {
-        O
-    } else {
-        0.1
-    };
-    let ss_samples = (ss * sample_rate as f64).round() as usize * 2;
-    let start_bytes = (ss_samples * 2).min(pcm16.len());
-    let end_bytes = (((video_length * sample_rate as f64) as usize) * 4).min(pcm16.len());
-    let pcm16 = &pcm16[start_bytes..end_bytes.max(start_bytes)];
-    crate::android_uri::debug_log(&format!(
-        "audio: skipped {ss:.3}s, kept {} frames ({:.3}s) from {:.3}s",
-        pcm16.len() / 4,
-        pcm16.len() as f64 / 4. / sample_rate as f64,
-        start_bytes as f64 / 4. / sample_rate as f64
-    ));
-
-    let msts: Vec<Rc<MSRenderTarget>> = (0..2)
-        .map(|_| {
-            Rc::new(if transfer.is_some() {
-                MSRenderTarget::new_hdr((game_width, game_height), 1)
-            } else if alpha {
-                MSRenderTarget::new_rgba((game_width, game_height), params.config.sample_count)
-            } else {
-                MSRenderTarget::new((game_width, game_height), params.config.sample_count)
-            })
-        })
-        .collect();
     let rhythm_strip = if params.config.rhythm_analysis {
+        render_stage("building rhythm analysis");
         let cover = chart_fs.load_file(&info.illustration).await?;
         Some(
             RhythmStrip::from_chart_bytes_with_audio(
@@ -396,6 +414,26 @@ async fn render_async(
     } else {
         None
     };
+    drop((chart, music));
+
+    let stage = format!(
+        "allocating Vulkan targets: canvas {game_width}x{game_height}, output {vw}x{vh}, MSAA {}, HDR {}, rhythm strip {}",
+        params.config.sample_count,
+        transfer.is_some(),
+        rhythm_strip.is_some()
+    );
+    render_stage(&stage);
+    let msts: Vec<Rc<MSRenderTarget>> = (0..2)
+        .map(|_| {
+            Rc::new(if transfer.is_some() {
+                MSRenderTarget::new_hdr((game_width, game_height), 1)
+            } else if alpha {
+                MSRenderTarget::new_rgba((game_width, game_height), params.config.sample_count)
+            } else {
+                MSRenderTarget::new((game_width, game_height), params.config.sample_count)
+            })
+        })
+        .collect();
     let rhythm = if transfer.is_some() {
         RhythmComposite::new_hdr_with_settings(
             game_width,
@@ -427,6 +465,7 @@ async fn render_async(
         bail!("render duration contains no output frames");
     }
     crate::render::set_background_video_interval(&mut config, fps, skip, frames);
+    render_stage("loading player and render scene");
     let player = build_player(&params.config).await?;
     let mut main = Main::new(
         Box::new(
@@ -460,6 +499,7 @@ async fn render_async(
     info!("rendering {out_frames} frames");
 
     if let Some(profile) = prores {
+        render_stage("starting ProRes writer and readback");
         let mut writer = prores::AsyncWriter::new(
             &request.output_path,
             vw,
@@ -480,6 +520,7 @@ async fn render_async(
             fraction: 0.0,
             fps: 0.0,
         });
+        render_stage("rendering first ProRes frames");
         for frame in 0..frames {
             check_cancel()?;
             *my_time.borrow_mut() = frame as f64 * frame_duration;
@@ -520,11 +561,15 @@ async fn render_async(
                 .read_pixels(context, &mut rgba);
             writer.frame(&rgba, request.request_cancel.as_deref())?;
             let done = frame - skip + 1;
+            if done == 1 {
+                render_stage("encoding ProRes video");
+            }
             on_progress(crate::common::RenderProgress::Encoding {
                 fraction: (done as f32 / out_frames as f32).min(0.995),
                 fps: done as f64 / render_start.elapsed().as_secs_f64().max(1e-9),
             });
         }
+        render_stage("finalizing ProRes output");
         on_progress(crate::common::RenderProgress::Finalizing);
         check_cancel()?;
         writer.finish()?;
@@ -534,6 +579,7 @@ async fn render_async(
         });
     }
 
+    render_stage("starting AAC encoder and MP4 muxer");
     let mut muxer = Muxer::new(&request.output_path)?;
     let bitrate_audio = 192_000u32;
     let mut audio_encoder = Encoder::audio(sample_rate as u32, 2, bitrate_audio)?;
@@ -557,8 +603,11 @@ async fn render_async(
     let audio_format = audio_encoder
         .take_format()
         .context("the AAC encoder did not report an output format")?;
+    drop(audio_encoder);
+    drop(pcm16);
     let audio_track = muxer.set_audio_track(audio_format)?;
-    let audio_s = mark!("audio encode + resample");
+    render_stage("AAC encoding complete");
+    let audio_s = mark!("audio encode");
     info!(
         "audio encoded: {} packets in {:.2}s",
         audio_packets.len(),
@@ -567,6 +616,11 @@ async fn render_async(
 
     let bitrate = bitrate_bps(&params.config)?;
     let keyframe_interval = fps.saturating_mul(2).max(1);
+    let stage = format!(
+        "starting {} video encoder: {vw}x{vh} @ {fps}fps",
+        params.config.video_codec
+    );
+    render_stage(&stage);
     let mut video_encoder = Encoder::video(
         vw,
         vh,
@@ -581,12 +635,18 @@ async fn render_async(
     info!("Bitrate: CBR {} bps", bitrate);
     info!("Audio format: AAC, 192000 bps, {} Hz", sample_rate);
     let probe_s = mark!("encoder probe");
+    let stage = if transfer.is_some() {
+        "allocating HDR readback"
+    } else {
+        "allocating NV12 readback"
+    };
+    render_stage(stage);
     let yuvs: Vec<YuvTarget> = (0..if transfer.is_some() { 0 } else { 2 })
         .map(|_| YuvTarget::new(vw, vh))
         .collect::<Result<Vec<_>>>()?;
     let readback = if transfer.is_none() {
         Some(
-            crate::vulkan_readback::Nv12Readback::new(vw, vh, 3)
+            crate::vulkan_readback::Nv12Readback::try_new(vw, vh, 2)
                 .context("failed to create the Vulkan NV12 readback ring")?,
         )
     } else {
@@ -642,15 +702,18 @@ async fn render_async(
         fraction: 0.0,
         fps: 0.0,
     });
+    render_stage("rendering first video frames");
     for frame in 0..frames {
         check_cancel()?;
         let current_frame_time = frame as f64 * frame_duration;
         *my_time.borrow_mut() = current_frame_time;
         let keep = frame >= skip;
 
-        let context = miniquad_context().vulkan_context().unwrap();
         let wait_start = Instant::now();
-        let frame_slot = context.begin_offscreen_frame();
+        let frame_slot = miniquad_context()
+            .vulkan_context()
+            .unwrap()
+            .begin_offscreen_frame();
         fence_wait_time += wait_start.elapsed().as_secs_f64();
 
         if let Some((output_index, read_slot)) = pending[frame_slot].take() {
@@ -662,6 +725,9 @@ async fn render_async(
             let time_us = output_index as i64 * 1_000_000 / fps as i64;
             let encode_start = Instant::now();
             video_encoder.submit(data, time_us, output_index % keyframe_interval as u64 == 0)?;
+            if submitted == 0 {
+                render_stage("encoding video frames");
+            }
             free_slots.push(read_slot);
             for packet in video_encoder.drain()? {
                 if video_track.is_none() {
@@ -692,7 +758,7 @@ async fn render_async(
                 if let Some(track) = video_track {
                     muxer.start()?;
                     muxer_started = true;
-                    for packet in audio_packets.iter() {
+                    for packet in audio_packets.drain(..) {
                         muxer.write(audio_track, &packet.data, packet.time_us)?;
                     }
                     for packet in video_packets.iter() {
@@ -720,7 +786,10 @@ async fn render_async(
             update_time += update_start.elapsed().as_secs_f64();
         }
         if !keep {
-            context.finish_offscreen_frame();
+            miniquad_context()
+                .vulkan_context()
+                .unwrap()
+                .finish_offscreen_frame();
             continue;
         }
 
@@ -797,6 +866,7 @@ async fn render_async(
 
     let loop_wall = loop_start.elapsed().as_secs_f64().max(1e-9);
     mark!("render loop");
+    render_stage("finalizing MP4 output");
     on_progress(crate::common::RenderProgress::Finalizing);
     let backlog_at_end = submitted.saturating_sub(encoded)
         + pending.iter().filter(|slot| slot.is_some()).count() as u64;
@@ -841,7 +911,7 @@ async fn render_async(
         if video_track.is_some() {
             muxer.start()?;
             muxer_started = true;
-            for packet in audio_packets.iter() {
+            for packet in audio_packets.drain(..) {
                 muxer.write(audio_track, &packet.data, packet.time_us)?;
             }
         } else {
@@ -901,36 +971,54 @@ async fn render_async(
     })
 }
 
-fn resample_pcm(
+/// Resample and quantize only the PCM range the muxer will keep. Use absolute
+/// output-frame indices so trimming cannot shift the interpolation phase.
+fn resample_pcm16(
     input: &[f32],
     from: usize,
     to: usize,
-    mut on_progress: impl FnMut(f32),
-) -> Vec<f32> {
-    if from == to {
-        on_progress(1.0);
-        return input.to_vec();
-    }
+    keep: std::ops::Range<usize>,
+    mut on_progress: impl FnMut(f32) -> Result<()>,
+) -> Result<Vec<u8>> {
     let frames = input.len() / 2;
     let ratio = from as f64 / to as f64;
-    let out_frames = (frames as f64 / ratio) as usize;
-    let mut out = vec![0.0f32; out_frames * 2];
-    let progress_interval = (out_frames / 20).max(1);
-    for index in 0..out_frames {
+    let out_frames = if from == to {
+        frames
+    } else {
+        (frames as f64 / ratio) as usize
+    };
+    let start = keep.start.min(out_frames);
+    let end = keep.end.min(out_frames).max(start);
+    let kept = end - start;
+    let bytes = kept.checked_mul(4).context("resampled PCM byte count overflow")?;
+    let mut pcm = Vec::new();
+    pcm.try_reserve_exact(bytes).context("allocating resampled PCM")?;
+    let interval = (kept / 20).max(1);
+    for (processed, index) in (start..end).enumerate() {
         let position = index as f64 * ratio;
         let base = position.floor() as usize;
         let frac = (position - base as f64) as f32;
         let next = (base + 1).min(frames.saturating_sub(1));
         for channel in 0..2 {
-            let a = input.get(base * 2 + channel).copied().unwrap_or(0.);
-            let b = input.get(next * 2 + channel).copied().unwrap_or(0.);
-            out[index * 2 + channel] = a + (b - a) * frac;
+            let sample = if from == to {
+                input[index * 2 + channel]
+            } else {
+                let a = input.get(base * 2 + channel).copied().unwrap_or(0.);
+                let b = input.get(next * 2 + channel).copied().unwrap_or(0.);
+                a + (b - a) * frac
+            };
+            let value = (sample.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            pcm.extend_from_slice(&value.to_le_bytes());
         }
-        if (index + 1) % progress_interval == 0 || index + 1 == out_frames {
-            on_progress((index + 1) as f32 / out_frames.max(1) as f32);
+        let done = processed + 1;
+        if done % interval == 0 || done == kept {
+            on_progress(done as f32 / kept as f32)?;
         }
     }
-    out
+    if kept == 0 {
+        on_progress(1.0)?;
+    }
+    Ok(pcm)
 }
 
 pub(crate) fn new_plane(w: u32, h: u32, format: TextureFormat) -> RenderTarget {
@@ -1136,20 +1224,30 @@ fn parse_bitrate_bps(raw: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::resample_pcm;
+    use super::resample_pcm16;
+
+    fn samples(values: &[i16]) -> Vec<u8> {
+        values.iter().flat_map(|value| value.to_le_bytes()).collect()
+    }
 
     #[test]
-    fn resampler_preserves_stereo_samples_and_reports_monotonic_progress() {
-        let input = vec![0.0, 1.0, 1.0, 0.0, 0.0, -1.0, -1.0, 0.0];
-        let mut progress = Vec::new();
-        let output = resample_pcm(&input, 4, 4, |fraction| progress.push(fraction));
-        assert_eq!(output, input);
-        assert_eq!(progress, [1.0]);
+    fn resampler_preserves_stereo_and_trims_after_interpolation() {
+        let input = [0., 1., 1., 0., 0., -1., -1., 0.];
+        let full = resample_pcm16(&input, 4, 4, 0..4, |_| Ok(())).unwrap();
+        assert_eq!(full, samples(&[0, 32767, 32767, 0, 0, -32767, -32767, 0]));
 
-        progress.clear();
-        let _ = resample_pcm(&input, 4, 8, |fraction| progress.push(fraction));
-        assert!(!progress.is_empty());
+        let mut progress = Vec::new();
+        let output = resample_pcm16(&input, 4, 8, 1..4, |fraction| {
+            progress.push(fraction);
+            Ok(())
+        }).unwrap();
+        assert_eq!(output, samples(&[16384, 16384, 32767, 0, 16384, -16384]));
         assert!(progress.windows(2).all(|pair| pair[0] <= pair[1]));
         assert_eq!(progress.last(), Some(&1.0));
+
+        let short = resample_pcm16(&input, 4, 4, 2..8, |_| Ok(())).unwrap();
+        assert_eq!(short, samples(&[0, -32767, -32767, 0]));
+        let empty = resample_pcm16(&input, 4, 4, 5..8, |_| Ok(())).unwrap();
+        assert!(empty.is_empty());
     }
 }

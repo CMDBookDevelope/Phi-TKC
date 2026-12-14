@@ -73,6 +73,9 @@ mod vulkan_video;
 // pipeline instead of spawning `render` + ffmpeg (Android forbids fork/exec).
 #[cfg(target_os = "android")]
 mod android_media;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "android_media_io.rs"]
+mod android_media_io_tests;
 #[cfg(target_os = "android")]
 mod android_preview_hdr;
 #[cfg(target_os = "android")]

@@ -88,22 +88,66 @@ class ChartPickerPlugin(private val activity: Activity) : Plugin(activity) {
         }
         try {
             val manager = activity.getSystemService(ActivityManager::class.java)
-            // Historical PIDs may be reused. The first exit for this process
-            // after its recorded start belongs to the previous app session.
+            // A reused PID can have multiple exits. Match this process name
+            // and use the first exit after the recorded session started.
             val processName = Application.getProcessName()
             val exit = manager?.getHistoricalProcessExitReasons(activity.packageName, pid, 32)
                 ?.filter { it.pid == pid && it.processName == processName && it.timestamp >= startedAtMs }
                 ?.minByOrNull { it.timestamp }
-            val reason = exit?.reason
-            val crashed = when (reason) {
-                null, ApplicationExitInfo.REASON_UNKNOWN -> org.json.JSONObject.NULL
-                ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE,
-                ApplicationExitInfo.REASON_ANR -> true
-                else -> false
+            if (exit == null || exit.reason == ApplicationExitInfo.REASON_UNKNOWN) {
+                invoke.resolve(JSObject().put("value", org.json.JSONObject.NULL))
+                return
             }
-            invoke.resolve(JSObject().put("value", crashed))
+            val cause = when (exit.reason) {
+                ApplicationExitInfo.REASON_CRASH -> "Java/Kotlin crash"
+                ApplicationExitInfo.REASON_CRASH_NATIVE -> "native crash"
+                ApplicationExitInfo.REASON_ANR -> "ANR (application not responding)"
+                ApplicationExitInfo.REASON_LOW_MEMORY -> "low memory"
+                ApplicationExitInfo.REASON_SIGNALED -> "terminated by signal"
+                else -> null
+            }
+            val interrupted = exit.reason == ApplicationExitInfo.REASON_LOW_MEMORY ||
+                exit.reason == ApplicationExitInfo.REASON_SIGNALED
+            val result = JSObject().put("crashed", cause != null && !interrupted)
+                .put("interrupted", interrupted)
+            if (cause != null) {
+                result.put("cause", cause)
+                result.put("reason", exit.reason)
+                result.put("status", exit.status)
+                result.put("timestampMs", exit.timestamp)
+                result.put("description", exit.description?.take(2048))
+                // ANR traces are text. Native crash traces can be binary
+                // tombstones, which cannot be appended to the text report.
+                if (exit.reason == ApplicationExitInfo.REASON_ANR) {
+                    result.put("trace", readAnrTrace(exit))
+                }
+            }
+            invoke.resolve(JSObject().put("value", result))
         } catch (error: Exception) {
             invoke.reject(error.message ?: "Unable to read process exit history")
+        }
+    }
+
+    @android.annotation.TargetApi(Build.VERSION_CODES.R)
+    private fun readAnrTrace(exit: ApplicationExitInfo): String? {
+        return try {
+            exit.traceInputStream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                val limit = 8 * 1024
+                val text = StringBuilder()
+                val buffer = CharArray(1024)
+                while (text.length <= limit) {
+                    val count = reader.read(buffer, 0, minOf(buffer.size, limit + 1 - text.length))
+                    if (count < 0) break
+                    text.append(buffer, 0, count)
+                }
+                if (text.length > limit) {
+                    text.setLength(if (Character.isHighSurrogate(text[limit - 1])) limit - 1 else limit)
+                    text.append("\n[Android ANR trace truncated]")
+                }
+                text.toString()
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

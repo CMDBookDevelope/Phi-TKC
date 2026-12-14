@@ -24,6 +24,7 @@ const RUST_PANIC: &str = "rust-panic.log";
 const EXPLICIT_FATAL: &str = "fatal.log";
 const NATIVE_FATAL: &str = "native-fatal";
 const EXPECTED_EXIT: &str = "expected-exit";
+const RENDER_STAGE: &str = "render-stage.log";
 const PREVIOUS: &str = "previous-crash.log";
 const EXPORT_DIR: &str = "diagnostic-share";
 const EXPORT_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
@@ -48,10 +49,21 @@ thread_local! {
 
 /// A platform exit reason matched to the *previous* session's PID and start
 /// time. An absent reason is not evidence that the session crashed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug)]
 pub(crate) enum PreviousExit {
-    Crash,
+    Crash(ExitDetails),
+    Interrupted(ExitDetails),
     NotCrash,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct ExitDetails {
+    pub(crate) cause: Option<String>,
+    pub(crate) reason: Option<i32>,
+    pub(crate) status: Option<i32>,
+    pub(crate) timestamp_ms: Option<i64>,
+    pub(crate) description: Option<String>,
+    pub(crate) trace: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -151,13 +163,26 @@ impl Store {
         optional(fs::remove_dir_all(&retired))?;
         trim_if_present(&dir.join(PREVIOUS), prefs.bytes())?;
         if optional(check_dir(&session))?.is_some() {
-            if let Some(cause) = crash_cause(&session, native_exit)? {
+            if let Some(cause) = crash_cause(&session, native_exit.as_ref())? {
+                let exit_details = match native_exit.as_ref() {
+                    Some(PreviousExit::Crash(details) | PreviousExit::Interrupted(details)) => {
+                        Some(details)
+                    }
+                    _ => None,
+                };
                 let path = dir.join(PREVIOUS);
                 // A newer confirmed crash supersedes an older, unacknowledged
                 // crash. A clean/unknown exit leaves the pending report intact.
                 let identity = Identity::read(&session).ok();
                 atomic_write(&path, |file| {
-                    write_snapshot(file, &session, identity, Some(cause), prefs.bytes())
+                    write_snapshot(
+                        file,
+                        &session,
+                        identity,
+                        Some(cause),
+                        exit_details,
+                        prefs.bytes(),
+                    )
                 })?;
             }
             // Never leave a partially deleted old session eligible for diagnosis.
@@ -287,7 +312,14 @@ impl Store {
             };
             let cap = self.prefs.bytes();
             let result = if current {
-                write_snapshot(&mut file, &self.session, Some(self.identity), None, cap)
+                write_snapshot(
+                    &mut file,
+                    &self.session,
+                    Some(self.identity),
+                    None,
+                    None,
+                    cap,
+                )
             } else {
                 open_regular(&self.dir.join(PREVIOUS), false, false, false)
                     .and_then(|mut source| copy_text_tail(&mut source, &mut file, cap))
@@ -305,7 +337,7 @@ impl Store {
 
 fn crash_cause(
     session: &Path,
-    native_exit: Option<PreviousExit>,
+    native_exit: Option<&PreviousExit>,
 ) -> io::Result<Option<&'static str>> {
     if nonempty_file(&session.join(NATIVE_FATAL))? {
         return Ok(Some("fatal native signal"));
@@ -313,12 +345,17 @@ fn crash_cause(
     if nonempty_file(&session.join(EXPLICIT_FATAL))? {
         return Ok(Some("fatal application error"));
     }
-    if native_exit == Some(PreviousExit::Crash) {
+    if matches!(native_exit, Some(PreviousExit::Crash(_))) {
         return Ok(Some(
             "operating system reported a crash or an unresponsive process",
         ));
     }
-    if native_exit == Some(PreviousExit::NotCrash)
+    if matches!(native_exit, Some(PreviousExit::Interrupted(_)))
+        && nonempty_file(&session.join(RENDER_STAGE))?
+    {
+        return Ok(Some("operating system terminated an active render"));
+    }
+    if matches!(native_exit, Some(PreviousExit::NotCrash))
         || optional(check_file(&session.join(EXPECTED_EXIT)))?.is_some()
     {
         return Ok(None);
@@ -336,6 +373,7 @@ fn write_snapshot(
     session: &Path,
     identity: Option<Identity>,
     cause: Option<&str>,
+    exit_details: Option<&ExitDetails>,
     cap: u64,
 ) -> io::Result<()> {
     let version = optional(read_small(&session.join(SESSION_INFO), 200))?
@@ -344,6 +382,38 @@ fn write_snapshot(
     let mut details = format!("{} — {title}\n", version.trim());
     if let Some(Identity { pid, started_ms }) = identity {
         details.push_str(&format!("PID {pid}, launch Unix ms {started_ms}\n"));
+    }
+    if let Some(exit) = exit_details {
+        details.push_str("Android process exit details\n");
+        if let Some(cause) = &exit.cause {
+            details.push_str("Reason: ");
+            details.push_str(&bounded_line(cause, 128, false));
+        }
+        if let Some(reason) = exit.reason {
+            details.push_str(&format!("Reason code: {reason}\n"));
+        }
+        if let Some(status) = exit.status {
+            details.push_str(&format!("Status: {status}\n"));
+        }
+        if let Some(timestamp) = exit.timestamp_ms {
+            details.push_str(&format!("Exit Unix ms: {timestamp}\n"));
+        }
+        if let Some(description) = exit
+            .description
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+        {
+            details.push_str("Description: ");
+            details.push_str(&bounded_line(description, 4 * 1024, false));
+        }
+        if let Some(trace) = exit.trace.as_deref().filter(|text| !text.trim().is_empty()) {
+            details.push_str("Android ANR trace (up to 8 KiB):\n");
+            details.push_str(&bounded_line(trace, 8 * 1024, false));
+        }
+    }
+    if let Some(stage) = optional(read_small(&session.join(RENDER_STAGE), RECORD_BYTES as u64))? {
+        details.push_str("Last native render stage:\n");
+        details.push_str(&bounded_line(&stage, RECORD_BYTES, false));
     }
     for source in [EXPLICIT_FATAL, RUST_PANIC] {
         if let Some(mut file) = optional(open_regular(&session.join(source), false, false, false))?
@@ -682,6 +752,32 @@ fn persist_fatal(dir: &Path, name: &str, line: &str) -> io::Result<()> {
     file.sync_data()
 }
 
+/// A sparse stage marker survives abrupt process termination even when routine
+/// logs are disabled. Normal completion, cancellation and handled errors clear it.
+pub(crate) struct RenderDiagnosticGuard;
+impl RenderDiagnosticGuard {
+    pub(crate) fn begin() -> Self {
+        record_render_stage("waiting for native graphics");
+        Self
+    }
+}
+impl Drop for RenderDiagnosticGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = SESSION_DIR.get() {
+            let _ = fs::remove_file(dir.join(RENDER_STAGE));
+        }
+    }
+}
+
+pub(crate) fn record_render_stage(stage: &str) {
+    if let Some(dir) = SESSION_DIR.get() {
+        let stage = bounded_line(stage, RECORD_BYTES - 64, false);
+        let _ = atomic_write(&dir.join(RENDER_STAGE), |file| {
+            write!(file, "Unix ms {}: {stage}", now_ms())
+        });
+    }
+}
+
 /// Report an explicitly fatal application error, not recoverable worker errors.
 pub(crate) fn record_fatal(detail: &str) {
     if let (Some(dir), Some(_writer)) = (SESSION_DIR.get(), try_lock(&FATAL_WRITER)) {
@@ -912,7 +1008,13 @@ mod tests {
             (None, true, false, false, true),
             (None, true, true, false, false),
             (Some(PreviousExit::NotCrash), true, false, false, false),
-            (Some(PreviousExit::Crash), false, false, false, true),
+            (
+                Some(PreviousExit::Crash(ExitDetails::default())),
+                false,
+                false,
+                false,
+                true,
+            ),
             (None, false, true, true, true), // fatal signal during clean shutdown
         ] {
             let temp = tempfile::tempdir().unwrap();
@@ -934,6 +1036,64 @@ mod tests {
                 launch(temp.path(), 2, native_exit).has_previous().unwrap(),
                 crash
             );
+        }
+    }
+
+    #[test]
+    fn android_exit_details_export_even_without_routine_logging() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = launch(temp.path(), 1, None);
+        assert!(!first.prefs.collect);
+        drop(first);
+
+        let second = launch(
+            temp.path(),
+            2,
+            Some(PreviousExit::Crash(ExitDetails {
+                cause: Some("ANR (application not responding)".into()),
+                reason: Some(6),
+                status: Some(0),
+                timestamp_ms: Some(19),
+                description: Some("Input dispatching timed out".into()),
+                trace: Some(format!("main (tid=1)\n{}", "线程".repeat(9_000))),
+            })),
+        );
+        let exported = fs::read_to_string(second.export(true).unwrap()).unwrap();
+        assert!(exported.contains("PID 1, launch Unix ms 10"));
+        assert!(exported.contains("Reason: ANR (application not responding)"));
+        assert!(exported.contains("Reason code: 6\nStatus: 0\nExit Unix ms: 19"));
+        assert!(exported.contains("Description: Input dispatching timed out"));
+        assert!(exported.contains("main (tid=1)"));
+        assert!(exported.len() < 9_000);
+    }
+
+    #[test]
+    fn low_memory_during_render_keeps_stage_without_classifying_other_exits_as_crashes() {
+        for (active, expected) in [(false, false), (true, true)] {
+            let temp = tempfile::tempdir().unwrap();
+            let first = launch(temp.path(), 1, None);
+            if active {
+                atomic_write(&first.session.join(RENDER_STAGE), |file| {
+                    write!(file, "creating scene render targets")
+                })
+                .unwrap();
+            }
+            drop(first);
+            let second = launch(
+                temp.path(),
+                2,
+                Some(PreviousExit::Interrupted(ExitDetails {
+                    cause: Some("low memory".into()),
+                    reason: Some(3),
+                    ..Default::default()
+                })),
+            );
+            assert_eq!(second.has_previous().unwrap(), expected);
+            if active {
+                let report = fs::read_to_string(second.export(true).unwrap()).unwrap();
+                assert!(report.contains("creating scene render targets"));
+                assert!(report.contains("low memory"));
+            }
         }
     }
 
