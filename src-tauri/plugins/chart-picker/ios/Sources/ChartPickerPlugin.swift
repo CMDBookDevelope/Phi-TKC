@@ -221,6 +221,10 @@ final class ChartPickerPlugin: Plugin, UIDocumentPickerDelegate {
         presentPicker(invoke, contentTypes: [.folder])
     }
 
+    @objc public func pickResourcePack(_ invoke: Invoke) {
+        presentPicker(invoke, contentTypes: [.zip, .folder])
+    }
+
     private func presentPicker(_ invoke: Invoke, contentTypes: [UTType]) {
         DispatchQueue.main.async {
             guard self.pending == nil else {

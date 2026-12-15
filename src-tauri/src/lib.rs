@@ -729,13 +729,114 @@ async fn prepare_platform_assets(app: tauri::AppHandle, for_render: bool) -> Res
     Ok(())
 }
 
+/// Keep imported packs as archives so local rendering and remote uploads use
+/// the same persistent app-owned file. Never publish an incomplete copy or
+/// replace a pack that an existing preset may still reference.
+#[cfg(any(target_os = "ios", test))]
+fn import_respacks(source: &Path, destination: &Path) -> Result<Vec<String>> {
+    let metadata = std::fs::symlink_metadata(source)?;
+    let is_zip = |path: &Path| path.extension().and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+    let mut sources = if (metadata.is_file() && is_zip(source))
+        || (metadata.is_dir() && source.join("info.yml").is_file())
+    {
+        vec![source.to_path_buf()]
+    } else if metadata.is_dir() {
+        let mut packs = Vec::new();
+        for entry in source.read_dir()? {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry.file_type()?;
+            if (kind.is_file() && is_zip(&path))
+                || (kind.is_dir() && path.join("info.yml").is_file())
+            {
+                packs.push(path);
+            }
+        }
+        packs
+    } else {
+        bail!("Choose a ZIP resource pack or folder");
+    };
+    if sources.is_empty() {
+        bail!("The folder contains no resource packs. Choose a pack with info.yml or a folder containing ZIP packs");
+    }
+    sources.sort();
+    let destination = destination.canonicalize()?;
+    let staging = tempfile::tempdir_in(&destination)?;
+    let mut pending = Vec::new();
+    for path in sources {
+        let (_, mut archive) = chart_archive::open_upload(&path)?;
+        // The renderer reads ZIPs directly. Validate their directory before
+        // copying, and leave extraction to its existing filesystem support.
+        let zip = zip::ZipArchive::new(archive.try_clone()?)?;
+        if !zip.file_names().any(|name| name == "info.yml" || name.ends_with("/info.yml")) {
+            bail!("Resource pack is missing info.yml: {}", path.display());
+        }
+        drop(zip);
+        // Cloned file handles share their cursor on Unix, including iOS.
+        std::io::Seek::rewind(&mut archive)?;
+        let name = path.file_name()
+            .and_then(|name| name.to_str())
+            .context("The resource pack has an invalid filename")?;
+        let stem = if path.is_dir() {
+            name
+        } else {
+            path.file_stem()
+                .and_then(|name| name.to_str())
+                .context("The resource pack has an invalid filename")?
+        };
+        let mut file = tempfile::NamedTempFile::new_in(staging.path())?;
+        std::io::copy(&mut archive, file.as_file_mut())?;
+        file.as_file().sync_all()?;
+        pending.push((stem.to_owned(), file));
+    }
+    let mut imported = Vec::new();
+    for (stem, mut file) in pending {
+        let mut suffix = 0u32;
+        loop {
+            let name = if suffix == 0 {
+                format!("{stem}.zip")
+            } else {
+                format!("{stem} ({suffix}).zip")
+            };
+            let target = destination.join(name);
+            match file.persist_noclobber(&target) {
+                Ok(_) => {
+                    imported.push(target.display().to_string());
+                    break;
+                }
+                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    file = error.file;
+                    suffix = suffix.checked_add(1)
+                        .context("Too many resource packs with the same name")?;
+                }
+                Err(error) => return Err(error.error.into()),
+            }
+        }
+    }
+    Ok(imported)
+}
+
 #[tauri::command]
-fn open_respack_folder() -> Result<(), InvokeError> {
-    (|| {
-        open::that_detached(respack_dir()?)?;
-        Ok(())
-    })()
-    .map_err(InvokeError::from_anyhow)
+async fn open_respack_folder(app: tauri::AppHandle) -> Result<Vec<String>, InvokeError> {
+    #[cfg(target_os = "ios")]
+    {
+        return tokio::task::spawn_blocking(move || {
+            let source = app.state::<tauri_plugin_chart_picker::ChartPicker<tauri::Wry>>()
+                .pick_resource_pack().map_err(|error| InvokeError::from(error.to_string()))?;
+            let Some(source) = source else { return Ok(Vec::new()); };
+            (|| import_respacks(&localize_chart_path(Path::new(&source))?, &respack_dir()?))()
+                .map_err(InvokeError::from_anyhow)
+        }).await.map_err(|error| InvokeError::from(error.to_string()))?;
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = app;
+        (|| {
+            open::that_detached(respack_dir()?)?;
+            Ok(Vec::new())
+        })().map_err(InvokeError::from_anyhow)
+    }
 }
 
 #[cfg(desktop)]
@@ -1240,6 +1341,66 @@ async fn remote_cancel(base: String, id: String, access_token: Option<String>, m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn respack_folder_import_preserves_files_and_existing_packs() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("资源 包");
+        let destination = root.path().join("respack");
+        std::fs::create_dir_all(source.join("nested")).unwrap();
+        std::fs::create_dir(&destination).unwrap();
+        std::fs::write(source.join("info.yml"), "name: pack").unwrap();
+        std::fs::write(source.join("nested/贴图.png"), b"texture").unwrap();
+        let first = import_respacks(&source, &destination).unwrap();
+        let second = import_respacks(Path::new(&first[0]), &destination).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(second.len(), 1);
+        assert_ne!(first, second);
+        assert!(Path::new(&second[0]).file_name().unwrap()
+            .to_str().unwrap().ends_with(" (1).zip"));
+        for path in first.iter().chain(&second) {
+            let mut zip = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut zip.by_name("nested/贴图.png").unwrap(), &mut bytes).unwrap();
+            assert_eq!(bytes, b"texture");
+        }
+        assert_eq!(destination.read_dir().unwrap().count(), 2);
+    }
+
+    #[test]
+    fn respack_collection_import_validates_before_publishing() {
+        let root = tempfile::tempdir().unwrap();
+        let pack = root.path().join("pack");
+        let collection = root.path().join("collection");
+        let destination = root.path().join("respack");
+        for path in [&pack, &collection, &destination] {
+            std::fs::create_dir(path).unwrap();
+        }
+        std::fs::write(pack.join("info.yml"), "name: pack").unwrap();
+        let (_, mut archive) = chart_archive::open_upload(&pack).unwrap();
+        std::io::copy(&mut archive, &mut File::create(collection.join("pack.ZIP")).unwrap()).unwrap();
+        std::fs::write(collection.join("z-invalid.zip"), b"invalid archive").unwrap();
+        assert!(import_respacks(&collection, &destination).is_err());
+        assert_eq!(destination.read_dir().unwrap().count(), 0);
+        std::fs::rename(collection.join("z-invalid.zip"), collection.join("ignored.txt")).unwrap();
+        let imported = import_respacks(&collection, &destination).unwrap();
+        assert_eq!(imported.len(), 1);
+        assert!(zip::ZipArchive::new(File::open(&imported[0]).unwrap()).unwrap().by_name("info.yml").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn respack_folder_import_rejects_symlinks_without_partial_files() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("pack");
+        let destination = root.path().join("respack");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::create_dir(&destination).unwrap();
+        std::fs::write(source.join("info.yml"), "name: pack").unwrap();
+        std::os::unix::fs::symlink(root.path(), source.join("outside")).unwrap();
+        assert!(import_respacks(&source, &destination).is_err());
+        assert_eq!(destination.read_dir().unwrap().count(), 0);
+    }
 
     #[test]
     fn apple_bundled_hand_model_matches_render_core() {

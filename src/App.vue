@@ -26,6 +26,7 @@ import { useTheme } from 'vuetify';
 import ToastHost from './components/ToastHost.vue';
 import RenderSteps from './components/RenderSteps.vue';
 import MobileCrashAlert from './components/MobileCrashAlert.vue';
+import TitleGlintEasterEgg from './components/TitleGlintEasterEgg.vue';
 
 import { mainColor, bgColor, subColor } from './colorStore';
 import './glassSettings';
@@ -202,7 +203,7 @@ watch([mainColor, bgColor, subColor], applyThemeColors, { immediate: true });
       density="compact"
       flat
     >
-      <v-app-bar-title class="tk-appbar-title">Phi-TKC</v-app-bar-title>
+      <v-app-bar-title class="tk-appbar-title"><TitleGlintEasterEgg class="appbar-title-glint">Phi-TKC</TitleGlintEasterEgg></v-app-bar-title>
       <Transition name="render-steps-presence">
         <RenderSteps v-if="route.name === 'render' && renderStepIndex !== null" :step="renderStepIndex" class="appbar-render-steps" />
       </Transition>
@@ -425,6 +426,7 @@ watch([mainColor, bgColor, subColor], applyThemeColors, { immediate: true });
 .tk-appbar :deep(.v-toolbar__content) {
   padding-top: var(--mobile-top-inset);
 }
+.appbar-title-glint { width: 100%; }
 
 /* Bottom navigation: thumb-reachable primary destinations on phones. */
 .tk-bottomnav {

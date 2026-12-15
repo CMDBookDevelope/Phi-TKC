@@ -416,7 +416,7 @@ let touchStart: { key: string; id: number; x: number; y: number; width: number; 
 let suppressSwipeClick: { key: string; x: number; y: number; until: number } | null = null;
 
 function canRemoveRow(row: Row): row is Row & { task: Task } {
-  return row.source === 'local' && row.status.type === 'done' && !!row.task;
+  return row.source === 'local' && (row.status.type === 'done' || row.status.type === 'canceled') && !!row.task;
 }
 
 async function showInFolder(path: string) {
@@ -673,7 +673,7 @@ onUnmounted(() => {
               {{ t('chip.' + row.status.type) }}
             </span>
             <v-btn
-              v-if="row.status.type === 'done'"
+              v-if="row.status.type === 'done' || canRemoveRow(row)"
               icon="mdi-dots-vertical"
               variant="text"
               size="x-small"
@@ -791,7 +791,7 @@ onUnmounted(() => {
           <v-list-item-title>{{ t('details') }}</v-list-item-title>
         </v-list-item>
         <v-list-item
-          v-if="contextMenuRow?.source === 'local' && contextMenuRow.status.type === 'done'"
+          v-if="contextMenuRow && canRemoveRow(contextMenuRow)"
           class="text-error"
           @click="removeRow(contextMenuRow!)"
         >

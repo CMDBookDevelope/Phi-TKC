@@ -109,6 +109,11 @@ impl<R: Runtime> ChartPicker<R> {
         self.pick_document("pickVideo")
     }
 
+    #[cfg(target_os = "ios")]
+    pub fn pick_resource_pack(&self) -> Result<Option<String>, tauri::plugin::mobile::PluginInvokeError> {
+        self.pick_document("pickResourcePack")
+    }
+
     fn pick_document(
         &self,
         command: &str,

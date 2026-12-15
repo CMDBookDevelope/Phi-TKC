@@ -13,12 +13,12 @@ en:
     language:
       label: "Language"
       hint: "The app reloads after switching languages"
+      english: "English"
+      chinese: "Simplified Chinese"
     glass:
-      title: "玻璃透明度 / Glass Transparency"
+      title: "Glass Transparency"
       blur: "Glass Transparency"
       tint: "Glass Tint Strength"
-      value: "{value}×"
-      hint: "Adjust glass blur and tint independently (0–3). 0 disables backdrop blur."
     logging:
       label: "Write diagnostic log"
       help: "Off by default. Turning it off keeps existing logs. Crash logs are saved even when this is off."
@@ -118,12 +118,12 @@ zh-CN:
     language:
       label: "语言"
       hint: "切换语言后应用会自动重新加载"
+      english: "英语"
+      chinese: "简体中文"
     glass:
-      title: "玻璃透明度 / Glass Transparency"
+      title: "玻璃透明度"
       blur: "玻璃透明度"
       tint: "玻璃染色强度"
-      value: "{value}×"
-      hint: "分别调整玻璃模糊和染色强度（0–3）；模糊度为 0 时关闭背景模糊。"
     logging:
       label: "写入诊断日志"
       help: "默认关闭，关闭时保留已有日志。即使关闭，崩溃时也会自动保存本次日志。"
@@ -230,7 +230,7 @@ import {
   setManagedCredential, setRemoteCredential, type ManagedServerStatus,
 } from './renderServerConnection';
 import { mainColor, bgColor, subColor, setThemeColors } from './colorStore';
-import { isAndroid, isMobile } from './platform';
+import { isAndroid, isApple, isMobile } from './platform';
 import { DEFAULT_LOG_LIMIT_KB, MIN_LOG_LIMIT_KB, MAX_LOG_LIMIT_KB, type LoggingStatus, mobileLoggingStatus, loadMobileLoggingStatus, setMobileLogging, setLogLimit, exportMobileLog } from './logging';
 import { OptionSelect, OptionSwitch, OptionTextField } from '@/components/optionControls';
 import PlatformColorPicker from './components/PlatformColorPicker.vue';
@@ -255,10 +255,10 @@ async function saveGlassStrength(kind: 'glassBlur' | 'glassTint', value: number 
 }
 
 // Only these two message sets exist; `changeLocale` normalises zh-TW to zh-CN.
-const LANGUAGES = [
-  { value: 'en', title: 'English' },
-  { value: 'zh-CN', title: '简体中文' },
-];
+const LANGUAGES = computed(() => [
+  { value: 'en', title: t('settings.language.english') },
+  { value: 'zh-CN', title: t('settings.language.chinese') },
+]);
 const currentLocale = ref<string>(i18n.global.locale.value);
 const savingLocale = ref(false);
 
@@ -687,7 +687,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="settings-container">
+  <div class="settings-container" :class="{ 'is-ios': mobile && isApple() }">
     <div class="settings-scroll">
       <!-- Language is also available on mobile. -->
       <div class="md3-card glass fluent-glass" v-glass>
@@ -709,10 +709,10 @@ onMounted(() => {
 
       <div class="md3-card glass fluent-glass" v-glass>
         <div class="card-label">{{ t('settings.glass.title') }}</div>
-        <div class="slider-header"><span>{{ t('settings.glass.hint') }}</span><span class="slider-val">{{ t('settings.glass.value', { value: glassBlur.toFixed(3) }) }}</span></div>
+        <div class="slider-header"><span class="slider-val">{{ `${(glassBlur * 100).toFixed(1)}%` }}</span></div>
         <v-slider :model-value="glassBlur" :aria-label="t('settings.glass.blur')" :min="GLASS_STRENGTH_MIN" :max="GLASS_STRENGTH_MAX" :step="GLASS_STRENGTH_STEP" hide-details color="primary" @update:model-value="saveGlassStrength('glassBlur', $event)" />
         <div class="card-label mt-3">{{ t('settings.glass.tint') }}</div>
-        <div class="slider-header"><span class="slider-val">{{ t('settings.glass.value', { value: glassTint.toFixed(3) }) }}</span></div>
+        <div class="slider-header"><span class="slider-val">{{ `${(glassTint * 100).toFixed(1)}%` }}</span></div>
         <v-slider :model-value="glassTint" :aria-label="t('settings.glass.tint')" :min="GLASS_STRENGTH_MIN" :max="GLASS_STRENGTH_MAX" :step="GLASS_STRENGTH_STEP" hide-details color="primary" @update:model-value="saveGlassStrength('glassTint', $event)" />
       </div>
 
@@ -1051,6 +1051,12 @@ onMounted(() => {
   /* Cards live in a fixed-height scrolling flex column; without this they are
      shrunk to fit the viewport and their buttons spill under the next card. */
   flex-shrink: 0;
+}
+
+.is-ios .settings-scroll > .md3-card {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: rgba(var(--bg-color-rgb), clamp(0, calc(.34 * var(--glass-tint-strength, 1)), 1));
 }
 
 .card-label {

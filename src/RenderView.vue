@@ -201,7 +201,6 @@ watch(workbenchActive, (active) => {
 }, { immediate: true });
 
 const chartInfo = ref<ChartInfo>();
-const pstBackgroundDim = ref(0);
 const chartPath = ref('');
 let renderTaskId: number | null = null;
 const submittedConfig = ref<RenderConfig>();
@@ -213,13 +212,6 @@ const submittedRhythm = computed(() => {
 
 const choosingChart = ref(false),
   parsingChart = ref(false);
-
-function handleDimChange(val: number) {
-  pstBackgroundDim.value = val;
-  if (chartInfo.value) {
-    chartInfo.value.backgroundDim = val / 100;
-  }
-}
 
 async function chooseChart(folder?: boolean) {
   if (choosingChart.value) return;
@@ -272,9 +264,6 @@ async function loadChart(file: string) {
     } catch {
       renderCover.value = null;
     }
-    // Keep the Phi-TKC dim slider in sync with the freshly parsed chart.
-    pstBackgroundDim.value = Math.round(chartInfo.value.backgroundDim * 100);
-
     await nextTick();
     showChartConfig();
   } catch (e) {
@@ -695,7 +684,7 @@ function resetAndGoChoose() {
         </div>
       </div>
 
-      <!-- The same form stays mounted as it moves from the centered step to the rail. -->
+      <!-- Keep the same metadata fields mounted as the form moves to the rail. -->
       <section class="step-panel chart-config-panel" :class="{
         'is-active': chartConfigActive,
         'is-before': stepIndex > 2 && !workbenchActive,
@@ -706,7 +695,7 @@ function resetAndGoChoose() {
           <div class="glass fluent-glass config-card" v-glass v-if="chartInfo">
             <v-form ref="form" class="config-form" @submit.prevent>
               <h2 ref="chartConfigTitle" class="config-title" tabindex="-1">{{ t('steps.config') }}</h2>
-              <div v-if="workbenchEnabled" class="chart-illustration">
+              <div class="chart-illustration">
                 <div class="chart-cover-reveal" aria-hidden="true">
                   <div class="chart-cover-clip">
                     <div class="chart-cover">
@@ -750,29 +739,20 @@ function resetAndGoChoose() {
                   <div class="field-group">
                     <v-text-field v-model="chartInfo.composer" :label="t('composer')" variant="outlined" density="compact" hide-details />
                   </div>
-                  <div v-if="!workbenchEnabled" class="field-group">
-                    <v-text-field v-model="chartInfo.illustrator" :label="t('illustrator')" variant="outlined" density="compact" hide-details />
-                  </div>
                 </div>
-                <div class="config-section">
+                <div v-if="step === 'config'" class="config-section">
                   <div class="field-group">
-                    <span class="field-label" id="render-dim-label">{{ t('dim') }} — {{ Math.round(pstBackgroundDim) }}%</span>
-                    <v-slider
-                      class="slider"
-                      aria-labelledby="render-dim-label"
-                      color="primary"
-                      :min="0"
-                      :max="100"
-                      :step="1"
-                      hide-details
-                      v-model="pstBackgroundDim"
-                      @update:model-value="handleDimChange"
-                    />
+                    <span class="field-label" id="render-dim-label">{{ t('dim') }} — {{ Math.round(chartInfo.backgroundDim * 100) }}%</span>
+                    <v-slider class="slider" aria-labelledby="render-dim-label" color="primary" :min="0" :max="100"
+                      :step="1" hide-details :model-value="chartInfo.backgroundDim * 100"
+                      @update:model-value="chartInfo.backgroundDim = $event / 100" />
                   </div>
                   <div class="field-group field-toggle">
                     <label class="field-label" for="render-hold-cover">{{ t('hold_cover') }}</label>
                     <v-switch id="render-hold-cover" class="switch" color="primary" hide-details v-model="chartInfo.HoldPartialCover" />
                   </div>
+                </div>
+                <div class="config-section">
                   <div class="field-group">
                     <v-text-field
                       v-model="chartInfo.tip"
@@ -1355,6 +1335,42 @@ function resetAndGoChoose() {
 .has-workbench .config-grid,
 .has-workbench .config-section { gap: 10px; }
 .has-workbench .config-grid { grid-template-columns: minmax(0, 1fr); }
+.render-container.has-workbench .chart-config-panel:not(.is-rail) {
+  inset: var(--workbench-gutter);
+  bottom: calc(52px + 2 * var(--workbench-gutter));
+}
+.chart-config-panel:not(.is-rail) .config-card {
+  width: min(100%, 1080px);
+  margin-inline: auto;
+}
+.chart-config-panel:not(.is-rail) .config-form {
+  display: grid;
+  grid-template-columns: minmax(0, .82fr) minmax(0, 1.18fr);
+  grid-template-rows: auto 1fr;
+  align-items: start;
+}
+.chart-config-panel:not(.is-rail) .config-title { grid-column: 2; grid-row: 1; }
+.chart-config-panel:not(.is-rail) .chart-illustration {
+  grid-column: 1;
+  grid-row: 1 / span 2;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+.chart-config-panel:not(.is-rail) .chart-cover-reveal,
+.chart-config-panel:not(.is-rail) .chart-cover-clip { display: contents; }
+.chart-config-panel:not(.is-rail) .chart-cover {
+  width: 100%;
+  aspect-ratio: 1;
+}
+.chart-config-panel:not(.is-rail) .illustrator-credit { margin-top: 12px; }
+.chart-config-panel:not(.is-rail) .config-grid {
+  grid-column: 2;
+  grid-row: 2;
+}
+.is-rail .config-card-wrapper { height: 100%; }
+.is-rail .config-card { max-height: 100%; overflow-y: auto; }
 
 .has-workbench .config-card-wrapper {
   transform-origin: right center;
@@ -1492,5 +1508,11 @@ function resetAndGoChoose() {
     width: 100%;
     padding: 20px;
   }
+}
+@media (max-width: 520px) {
+  .chart-config-panel:not(.is-rail) .config-form { gap: 12px; }
+  .chart-config-panel:not(.is-rail) .config-card { padding: 12px; }
+  .chart-config-panel:not(.is-rail) .chart-illustration { justify-content: start; }
+  .chart-config-panel:not(.is-rail) .config-title { font-size: 17px; }
 }
 </style>

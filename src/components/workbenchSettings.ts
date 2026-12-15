@@ -73,25 +73,17 @@ export function useWorkbenchSettings(scroll: Ref<HTMLElement | undefined>, curre
     if (next !== active && keys[next]) current.value = keys[next];
   }
 
-  function goToCategory(key: string) {
-    const element = scroll.value;
-    const group = element && sections(element).find((section) => section.dataset.workbenchCategory === key);
-    if (!element || !group) return;
+  function animateScroll(element: HTMLElement, destination: number, duration: number) {
     cancelScroll();
-    const first = keys[0];
-    const last = keys[keys.length - 1];
-    const wrapping = (current.value === first && key === last) || (current.value === last && key === first);
-    current.value = key;
     const start = element.scrollTop;
-    const destination = Math.min(maxTop(element), Math.max(0, group.offsetTop - 8));
-    if (Math.abs(start - destination) <= 1 || wrapping || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (Math.abs(start - destination) <= 1 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       element.scrollTop = destination;
       lastTop = element.scrollTop;
       return;
     }
     const started = performance.now();
     const tick = (now: number) => {
-      const progress = Math.min(1, (now - started) / 330);
+      const progress = Math.min(1, (now - started) / duration);
       element.scrollTop = progress === 1 ? destination : start + (destination - start) * scrollEase(progress);
       lastTop = element.scrollTop;
       animation = progress === 1 ? undefined : requestAnimationFrame(tick);
@@ -99,11 +91,17 @@ export function useWorkbenchSettings(scroll: Ref<HTMLElement | undefined>, curre
     animation = requestAnimationFrame(tick);
   }
 
+  function goToCategory(key: string) {
+    const element = scroll.value;
+    const group = element && sections(element).find((section) => section.dataset.workbenchCategory === key);
+    if (!element || !group) return;
+    current.value = key;
+    animateScroll(element, Math.min(maxTop(element), Math.max(0, group.offsetTop - 8)), 330);
+  }
+
   function wrap(element: HTMLElement, direction: number) {
-    cancelScroll();
-    element.scrollTop = direction > 0 ? 0 : maxTop(element);
-    lastTop = element.scrollTop;
     current.value = direction > 0 ? keys[0] : keys[keys.length - 1];
+    animateScroll(element, direction > 0 ? 0 : maxTop(element), 420);
   }
 
   let edgeWheel = 0;
@@ -113,13 +111,13 @@ export function useWorkbenchSettings(scroll: Ref<HTMLElement | undefined>, curre
   function onWheel(event: WheelEvent) {
     const element = scroll.value;
     if (!element || event.ctrlKey || Math.abs(event.deltaX) > Math.abs(event.deltaY) || !event.deltaY) return;
-    cancelScroll();
     const delta = normalizedWheelDelta(event, element.clientHeight);
     const direction = Math.sign(delta);
-    if (event.timeStamp - wrapWheelTime < 180 && direction === wrapWheelDirection) {
+    if (event.timeStamp - wrapWheelTime < 420 && direction === wrapWheelDirection) {
       event.preventDefault();
       return;
     }
+    cancelScroll();
     if (!atEdge(element, direction)) {
       edgeWheel = 0;
       return;

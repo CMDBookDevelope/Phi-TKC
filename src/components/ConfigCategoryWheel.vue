@@ -10,15 +10,19 @@ const props = defineProps<{
   label: string;
   expandLabel: string;
   collapseLabel: string;
+  ipad?: boolean;
 }>();
 const emit = defineEmits<{ select: [key: string]; expanded: [expanded: boolean] }>();
 
 const wheel = ref<HTMLElement>();
 const toggle = ref<HTMLButtonElement>();
+const arc = ref<HTMLElement>();
 const hovered = ref(false);
 const keyboardFocus = ref(false);
 const pinned = ref(false);
 const dismissed = ref(false);
+let touchPointer: { id: number; x: number; y: number; centerX: number; centerY: number; startIndex: number; index: number; dragged: boolean; opened: boolean } | undefined;
+let suppressTouchClick = false;
 const expanded = computed(() => props.enabled && !dismissed.value && (hovered.value || keyboardFocus.value || pinned.value));
 watch(expanded, (value) => emit('expanded', value));
 watch(() => props.enabled, (enabled) => {
@@ -27,6 +31,8 @@ watch(() => props.enabled, (enabled) => {
   keyboardFocus.value = false;
   pinned.value = false;
   dismissed.value = false;
+  touchPointer = undefined;
+  suppressTouchClick = false;
 });
 
 const selectedIndex = computed(() => props.categories.findIndex(({ key }) => key === props.current));
@@ -87,6 +93,67 @@ function toggleExpanded() {
     dismissed.value = false;
     pinned.value = true;
   }
+}
+
+function onPointerDown(event: PointerEvent) {
+  if (event.pointerType !== 'touch' || !props.enabled || touchPointer) return;
+  const bounds = arc.value?.getBoundingClientRect();
+  if (!bounds) return;
+  suppressTouchClick = false;
+  const opened = !expanded.value;
+  dismissed.value = false;
+  pinned.value = true;
+  touchPointer = {
+    id: event.pointerId,
+    x: event.clientX,
+    y: event.clientY,
+    centerX: bounds.left + bounds.width / 2,
+    centerY: bounds.top + bounds.height / 2,
+    startIndex: Math.max(0, selectedIndex.value),
+    index: Math.max(0, selectedIndex.value),
+    dragged: false,
+    opened,
+  };
+}
+
+function onPointerMove(event: PointerEvent) {
+  const gesture = touchPointer;
+  const element = wheel.value;
+  if (!gesture || gesture.id !== event.pointerId || !element) return;
+  const dx = event.clientX - gesture.x;
+  const dy = event.clientY - gesture.y;
+  if (!gesture.dragged && Math.hypot(dx, dy) < 9) return;
+  if (!gesture.dragged) {
+    gesture.dragged = true;
+    if (event.isTrusted) element.setPointerCapture(event.pointerId);
+  }
+  event.preventDefault();
+
+  const startAngle = Math.atan2(gesture.y - gesture.centerY, gesture.x - gesture.centerX);
+  const angle = Math.atan2(event.clientY - gesture.centerY, event.clientX - gesture.centerX) - startAngle;
+  const degrees = Math.atan2(Math.sin(angle), Math.cos(angle)) * 180 / Math.PI;
+  const before = Math.floor((props.categories.length - 1) / 2);
+  const after = props.categories.length - before - 1;
+  const offset = Math.max(-before, Math.min(after, Math.round(degrees / 10)));
+  const index = cyclicIndex(gesture.startIndex + offset, props.categories.length);
+  if (index === gesture.index) return;
+  gesture.index = index;
+  const category = props.categories[index];
+  if (category) emit('select', category.key);
+}
+
+function onPointerUp(event: PointerEvent) {
+  if (!touchPointer || touchPointer.id !== event.pointerId) return;
+  suppressTouchClick = event.type === 'pointerup' && (touchPointer.dragged || touchPointer.opened);
+  touchPointer = undefined;
+}
+
+function onClickCapture(event: MouseEvent) {
+  if (!suppressTouchClick) return;
+  suppressTouchClick = false;
+  if (!event.detail) return;
+  event.preventDefault();
+  event.stopPropagation();
 }
 
 function choose(key: string) {
@@ -172,21 +239,20 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <nav ref="wheel" class="category-wheel" :class="{ 'is-expanded': expanded }" :aria-label="label"
+  <nav ref="wheel" class="category-wheel" :class="{ 'is-expanded': expanded, 'is-ipad': ipad }" :aria-label="label"
     @pointerenter="onPointerEnter" @pointerleave="hovered = false"
-    @focusin="onFocusIn" @focusout="onFocusOut" @keydown="onKeydown" @wheel="onWheel">
+    @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp"
+    @click.capture="onClickCapture" @focusin="onFocusIn" @focusout="onFocusOut" @keydown="onKeydown" @wheel="onWheel">
     <div class="category-wheel__blur" aria-hidden="true" />
-    <div class="category-wheel__arc blur-glass" aria-hidden="true" />
+    <div ref="arc" class="category-wheel__arc blur-glass" aria-hidden="true" />
     <button ref="toggle" type="button" class="category-wheel__toggle"
       :aria-label="`${expanded ? collapseLabel : expandLabel} · ${selectedLabel}`"
-      :aria-expanded="expanded" :aria-controls="`${controls}-wheel-items`" @click="toggleExpanded">
-      <v-icon :icon="expanded ? 'mdi-chevron-left' : 'mdi-chevron-right'" size="18" aria-hidden="true" />
-    </button>
+      :aria-expanded="expanded" :aria-controls="`${controls}-wheel-items`" @click="toggleExpanded" />
     <TransitionGroup :id="`${controls}-wheel-items`" name="wheel-slot" tag="div" class="category-wheel__entries"
       @before-leave="hideLeavingSlot">
       <div v-for="entry in entries" :key="entry.position" class="category-wheel__slot"
         :class="{ 'is-current': entry.offset === 0, 'is-hidden': entry.hidden }" :style="entry.style">
-        <span class="category-wheel__dot" aria-hidden="true" />
+         <span class="category-wheel__compact-icon" aria-hidden="true"><v-icon :icon="entry.category.icon" /></span>
         <button type="button" class="category-wheel__item"
           :inert="!expanded || entry.hidden" :tabindex="entry.offset === 0 ? 0 : -1"
           :aria-current="entry.offset === 0 ? 'location' : undefined" :aria-controls="controls"

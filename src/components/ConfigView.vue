@@ -432,7 +432,7 @@ import { RHYTHM_DEFAULTS, RHYTHM_SPEED_MIN, RHYTHM_SPEED_MAX, isRhythmSpeed, wit
 import TipSwitch from './TipSwitch.vue';
 import RhythmColorPicker from './RhythmColorPicker.vue';
 import PlatformColorPicker from './PlatformColorPicker.vue';
-import { isAndroid, isMobile } from '@/platform';
+import { isAndroid, isIpad, isMobile } from '@/platform';
 import { configuredRemoteBase, remoteAccessToken } from '@/renderServerConnection';
 import { OptionCombobox, OptionSelect, OptionSwitch, OptionTextField } from './optionControls';
 import ConfigCategoryWheel from './ConfigCategoryWheel.vue';
@@ -451,6 +451,7 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ 'wheel-expanded': [expanded: boolean] }>();
 const mobile = isMobile();
 const android = isAndroid();
+const ipad = isIpad();
 
 // Phi-TKC's preset list, plus the 1920x1080 default (which was missing from it).
 const RESOLUTIONS = ['1280x960', '1920x1440', '2560x1920', '3840x2560', '1920x1080', '2844x2132', '2388x1668', '1600x1080', '7680x5760'];
@@ -808,6 +809,7 @@ interface Respack {
 const DEFAULT_RESPACK: Respack = { name: t('respack-default'), path: null, index: 0 };
 const respacks = ref([DEFAULT_RESPACK]);
 const respack = ref(DEFAULT_RESPACK);
+const respackImporting = ref(false);
 async function updateRespacks() {
   try {
     const list = (await invoke('get_respacks')) as { name: string; path: string }[];
@@ -992,10 +994,19 @@ async function chooseAvatar() {
   if (file) playerAvatar.value = file as string;
 }
 async function openRespackFolder() {
+  if (respackImporting.value) return;
+  respackImporting.value = true;
   try {
-    await invoke('open_respack_folder');
+    const imported = await invoke<string[]>('open_respack_folder');
+    if (imported.length) {
+      await updateRespacks();
+      respack.value = respacks.value.find((item) => item.path === imported[0]) || respack.value;
+    }
   } catch (e) {
     toastError(e);
+    await updateRespacks();
+  } finally {
+    respackImporting.value = false;
   }
 }
 
@@ -1246,11 +1257,12 @@ async function replacePreset() {
 
     <div class="config-body" :class="{
       'config-workbench-body': workbench,
+      'is-ipad': ipad,
       'is-stage-two': workbenchVisible,
       'is-wheel-expanded': wheelExpanded,
     }">
       <div v-if="workbench" class="workbench-wheel-entry" :inert="!workbenchRequested">
-        <ConfigCategoryWheel :enabled="workbenchRequested" :categories="wheelCategories" :current="activeCategory"
+        <ConfigCategoryWheel :enabled="workbenchRequested" :categories="wheelCategories" :current="activeCategory" :ipad="ipad"
           :controls="workbenchSettingsId" :label="t('settings-categories')" :expand-label="t('expand-categories')"
           :collapse-label="t('collapse-categories')" @select="workbenchScroll.goToCategory" @expanded="setWheelExpanded" />
       </div>
@@ -1269,8 +1281,8 @@ async function replacePreset() {
           <!-- OUTPUT -->
           <div v-show="workbench || activeCategory === 'output'" class="settings-stack"
             :inert="!workbench && activeCategory !== 'output'" :data-workbench-category="workbench ? 'output' : undefined">
-            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.output') }}</h2>
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
+              <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.output') }}</h2>
               <div class="card-label">{{ t('section.output') }}</div>
               <div class="field-row">
                 <OptionCombobox
@@ -1363,8 +1375,8 @@ async function replacePreset() {
           <!-- RECORDING -->
           <div v-show="workbench || activeCategory === 'recording'" class="settings-stack"
             :inert="!workbench && activeCategory !== 'recording'" :data-workbench-category="workbench ? 'recording' : undefined">
-            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.audio') }}</h2>
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
+              <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.audio') }}</h2>
               <div class="card-label">{{ t('section.volume') }}</div>
               <div class="slider-row">
                 <v-icon icon="mdi-music-note" size="18" />
@@ -1418,8 +1430,8 @@ async function replacePreset() {
           <!-- GAME -->
           <div v-show="workbench || activeCategory === 'game'" class="settings-stack"
             :inert="!workbench && activeCategory !== 'game'" :data-workbench-category="workbench ? 'game' : undefined">
-            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.game') }}</h2>
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
+              <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.game') }}</h2>
               <div class="card-label">{{ t('section.speed') }}</div>
               <div class="slider-block">
                 <div class="slider-header">
@@ -1453,8 +1465,8 @@ async function replacePreset() {
           <!-- GRAPHICS -->
           <div v-show="workbench || activeCategory === 'graphics'" class="settings-stack"
             :inert="!workbench && activeCategory !== 'graphics'" :data-workbench-category="workbench ? 'graphics' : undefined">
-            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.effect') }}</h2>
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
+              <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.effect') }}</h2>
               <div class="card-label">{{ t('section.respack') }}</div>
               <div class="respack-row">
                 <OptionSelect
@@ -1468,7 +1480,7 @@ async function replacePreset() {
                   hide-details
                   class="flex-grow-1" />
                 <v-btn icon="mdi-refresh" size="small" variant="text" @click="updateRespacks" />
-                <v-btn icon="mdi-folder-open" size="small" variant="text" @click="openRespackFolder" />
+                <v-btn icon="mdi-folder-open" size="small" variant="text" :loading="respackImporting" @click="openRespackFolder" />
               </div>
             </div>
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
@@ -1529,8 +1541,8 @@ async function replacePreset() {
           <!-- PLAYER -->
           <div v-show="workbench || activeCategory === 'player'" class="settings-stack"
             :inert="!workbench && activeCategory !== 'player'" :data-workbench-category="workbench ? 'player' : undefined">
-            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.player') }}</h2>
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
+              <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.player') }}</h2>
               <div class="card-label">{{ t('section.player') }}</div>
               <div class="avatar-row">
                 <v-avatar size="56" color="surface-variant">
@@ -1555,8 +1567,8 @@ async function replacePreset() {
           <!-- RHYTHM / HAND SPLIT -->
           <div v-show="workbench || activeCategory === 'analysis'" class="settings-stack"
             :inert="!workbench && activeCategory !== 'analysis'" :data-workbench-category="workbench ? 'analysis' : undefined">
-            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.analysis') }}</h2>
             <div class="md3-card glass fluent-glass rhythm-card" :class="{ 'option-grid': !android }" v-glass>
+              <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.analysis') }}</h2>
               <TipSwitch v-model="rhythmAnalysis" :label="t('rhythm-analysis')" density="compact" color="primary" hide-details />
               <div v-if="rhythmAnalysis" class="rhythm-options">
                 <TipSwitch v-model="rhythmAutoBpm" :label="t('rhythm-auto-bpm')" density="compact" color="primary" hide-details />
@@ -1610,8 +1622,8 @@ async function replacePreset() {
           <!-- HDR -->
           <div v-show="workbench || activeCategory === 'hdr'" class="settings-stack"
             :inert="!workbench && activeCategory !== 'hdr'" :data-workbench-category="workbench ? 'hdr' : undefined">
-            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.hdr') }}</h2>
             <div class="md3-card glass fluent-glass hdr-card" :class="{ 'option-grid': !android }" v-glass :aria-disabled="!hdrEnabled">
+              <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.hdr') }}</h2>
               <div class="card-label">{{ t('hdr') }}</div>
               <p v-if="android && !hdrEnabled" class="field-hint">{{ t('hdr-disabled') }}</p>
               <v-tabs v-model="activeHdrSection" :aria-label="t('hdr-section')"
@@ -1667,8 +1679,8 @@ async function replacePreset() {
           <!-- DEBUG -->
           <div v-show="workbench || activeCategory === 'debug'" class="settings-stack"
             :inert="!workbench && activeCategory !== 'debug'" :data-workbench-category="workbench ? 'debug' : undefined">
-            <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.debug') }}</h2>
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
+              <h2 v-if="workbench" class="workbench-category-title">{{ t('head-categories.debug') }}</h2>
               <div class="card-label">{{ t('section.debug') }}</div>
               <div class="switch-grid">
                 <OptionSwitch v-model="chartDebug" :label="t('chart_debug')" density="compact" color="primary" hide-details />
