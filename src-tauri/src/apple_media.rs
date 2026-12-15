@@ -1,4 +1,4 @@
-//! VideoToolbox compression and AVFoundation AAC/MP4 and MOV writing.
+//! VideoToolbox compression and AVFoundation AAC, LPCM and ALAC movie writing.
 //! No subprocesses or FFmpeg executable are used. Compression callbacks retain
 //! their CMSampleBuffers until the writer has consumed them.
 use crate::apple_render::mobile_hdr::{is_10_bit_420_sps, Transfer};
@@ -228,7 +228,13 @@ extern "C" {
     any(target_os = "macos", target_os = "ios"),
     link(name = "AVFoundation", kind = "framework")
 )]
-extern "C" {}
+extern "C" {
+    static AVFormatIDKey: Ref;
+    static AVNumberOfChannelsKey: Ref;
+    static AVSampleRateKey: Ref;
+    static AVEncoderBitRateKey: Ref;
+    static AVEncoderBitDepthHintKey: Ref;
+}
 
 struct Cf(Ref);
 impl Drop for Cf {
@@ -356,6 +362,147 @@ const X420: u32 = u32::from_be_bytes(*b"x420");
 
 const X422: u32 = u32::from_be_bytes(*b"x422");
 const AYUV64: u32 = u32::from_be_bytes(*b"y416");
+
+const AUDIO_CHANNELS: u32 = 2;
+const AUDIO_FORMAT_LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
+const AUDIO_FORMAT_MPEG4_AAC: u32 = u32::from_be_bytes(*b"aac ");
+const AUDIO_FORMAT_APPLE_LOSSLESS: u32 = u32::from_be_bytes(*b"alac");
+const AUDIO_FORMAT_FLAG_IS_SIGNED_INTEGER: u32 = 1 << 2;
+const AUDIO_FORMAT_FLAG_IS_PACKED: u32 = 1 << 3;
+
+/// Track encoding. All modes take signed, packed, little-endian interleaved
+/// stereo PCM. AAC takes 16-bit samples and ALAC takes 24-bit samples.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AudioCodec {
+    Aac,
+    Pcm16,
+    Pcm24,
+    Pcm32,
+    Alac24,
+}
+
+impl AudioCodec {
+    pub(crate) const fn bits_per_sample(self) -> u32 {
+        match self {
+            Self::Aac | Self::Pcm16 => 16,
+            Self::Pcm24 | Self::Alac24 => 24,
+            Self::Pcm32 => 32,
+        }
+    }
+
+    pub(crate) const fn bytes_per_frame(self) -> usize {
+        (AUDIO_CHANNELS * (self.bits_per_sample() / 8)) as usize
+    }
+
+    pub(crate) const fn requires_mov(self) -> bool {
+        !matches!(self, Self::Aac)
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Aac => "AAC",
+            Self::Pcm16 => "LPCM 16-bit",
+            Self::Pcm24 => "LPCM 24-bit",
+            Self::Pcm32 => "LPCM 32-bit",
+            Self::Alac24 => "ALAC 24-bit",
+        }
+    }
+
+    fn source_description(self, rate: u32) -> AudioDescription {
+        let bytes_per_frame = self.bytes_per_frame() as u32;
+        AudioDescription {
+            rate: f64::from(rate),
+            format: AUDIO_FORMAT_LINEAR_PCM,
+            flags: AUDIO_FORMAT_FLAG_IS_SIGNED_INTEGER | AUDIO_FORMAT_FLAG_IS_PACKED,
+            bytes_packet: bytes_per_frame,
+            frames_packet: 1,
+            bytes_frame: bytes_per_frame,
+            channels: AUDIO_CHANNELS,
+            bits: self.bits_per_sample(),
+            reserved: 0,
+        }
+    }
+
+    unsafe fn writer_input(self, writer: &Obj, rate: u32) -> Result<(Obj, Cf)> {
+        let mut format = Cf(null_mut());
+        status(
+            CMAudioFormatDescriptionCreate(
+                null_mut(),
+                &self.source_description(rate),
+                0,
+                null_mut(),
+                0,
+                null_mut(),
+                null_mut(),
+                &mut format.0,
+            ),
+            "PCM format creation",
+        )?;
+        ensure!(!format.0.is_null(), "Core Media returned no PCM format");
+
+        // ALAC accepts signed 24-bit PCM directly. The depth hint sets the
+        // lossless output precision, not a target bitrate. AAC keeps its
+        // legacy 192 kbps settings and 16-bit source.
+        let settings = match self {
+            Self::Aac | Self::Alac24 => {
+                let alac = self == Self::Alac24;
+                let codec = number(i64::from(if alac {
+                    AUDIO_FORMAT_APPLE_LOSSLESS
+                } else {
+                    AUDIO_FORMAT_MPEG4_AAC
+                }));
+                let channels = number(i64::from(AUDIO_CHANNELS));
+                let sample_rate = number(i64::from(rate));
+                let (key, value) = if alac {
+                    (
+                        AVEncoderBitDepthHintKey,
+                        number(i64::from(self.bits_per_sample())),
+                    )
+                } else {
+                    (AVEncoderBitRateKey, number(192_000))
+                };
+                Some(reference_dictionary(&[
+                    (AVFormatIDKey, codec.0.cast()),
+                    (AVNumberOfChannelsKey, channels.0.cast()),
+                    (AVSampleRateKey, sample_rate.0.cast()),
+                    (key, value.0.cast()),
+                ]))
+            }
+            // A nil settings dictionary with an LPCM format hint requests
+            // QuickTime pass-through; no encoder or bit-depth conversion.
+            Self::Pcm16 | Self::Pcm24 | Self::Pcm32 => None,
+        };
+        let media = string("soun");
+        let settings_ptr = settings.as_ref().map_or(null_mut(), |value| value.0);
+        if !settings_ptr.is_null() {
+            let can: objc::runtime::BOOL =
+                msg_send![writer.0, canApplyOutputSettings:settings_ptr forMediaType:media.0];
+            let container = if self.requires_mov() { " in MOV" } else { "" };
+            ensure!(
+                can == YES,
+                "AVAssetWriter cannot apply {} settings at {rate} Hz{container}",
+                self.name()
+            );
+        }
+        let input: *mut Object = if self == Self::Aac {
+            msg_send![class!(AVAssetWriterInput), assetWriterInputWithMediaType:media.0 outputSettings:settings_ptr]
+        } else {
+            msg_send![class!(AVAssetWriterInput), assetWriterInputWithMediaType:media.0 outputSettings:settings_ptr sourceFormatHint:format.0]
+        };
+        ensure!(
+            !input.is_null(),
+            "Cannot create the {} audio track",
+            self.name()
+        );
+        let _: () = msg_send![input, retain];
+        let input = Obj(input);
+        let _: () = msg_send![input.0, setExpectsMediaDataInRealTime:NO];
+        let can: objc::runtime::BOOL = msg_send![writer.0, canAddInput:input.0];
+        ensure!(can == YES, "AVAssetWriter rejected the {} track", self.name());
+        let _: () = msg_send![writer.0, addInput:input.0];
+        Ok((input, format))
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ProRes {
@@ -502,6 +649,7 @@ pub struct Encoder {
     pending_video: VecDeque<Cf>,
     audio: Obj,
     audio_format: Cf,
+    audio_codec: AudioCodec,
     width: u32,
     height: u32,
     fps: u32,
@@ -516,16 +664,33 @@ pub struct Encoder {
 impl Encoder {
     #[cfg(any(target_os = "ios", feature = "apple-render-check"))]
     pub(crate) fn probe(path: &Path, transfer: Option<Transfer>, prores: Option<ProRes>, srgb: bool) -> Result<()> {
+        Self::probe_with_audio(path, transfer, prores, srgb, AudioCodec::Aac)
+    }
+
+    #[cfg(any(target_os = "ios", feature = "apple-render-check"))]
+    pub(crate) fn probe_with_audio(
+        path: &Path,
+        transfer: Option<Transfer>,
+        prores: Option<ProRes>,
+        srgb: bool,
+        audio_codec: AudioCodec,
+    ) -> Result<()> {
         const WIDTH: u32 = 320;
         const HEIGHT: u32 = 240;
         const FPS: u32 = 30;
         const RATE: u32 = 48_000;
         const PIXELS: usize = (WIDTH * HEIGHT) as usize;
         objc::rc::autoreleasepool(|| {
-            let mut encoder = Self::new_with_prores(
-                path, WIDTH, HEIGHT, FPS, 2_000_000, RATE, transfer, prores, srgb,
+            let mut encoder = Self::new_with_audio(
+                path, WIDTH, HEIGHT, FPS, 2_000_000, RATE, transfer, prores, srgb, audio_codec,
             )?;
-            let pcm = vec![0; (RATE / FPS * 4) as usize];
+            let mut pcm = vec![0; (RATE / FPS) as usize * audio_codec.bytes_per_frame()];
+            if audio_codec.requires_mov() {
+                // Include nonzero low bits rather than only testing silent audio.
+                for sample in pcm.chunks_exact_mut(audio_codec.bits_per_sample() as usize / 8) {
+                    sample[0] = 0x35;
+                }
+            }
             if prores.is_some() {
                 let pixel = encoder.pixel_buffer(&pcm)?;
                 let rgba = if transfer.is_some() {
@@ -571,6 +736,23 @@ impl Encoder {
         prores: Option<ProRes>,
         srgb: bool,
     ) -> Result<Self> {
+        Self::new_with_audio(
+            path, width, height, fps, bitrate, rate, hdr, prores, srgb, AudioCodec::Aac,
+        )
+    }
+
+    pub(crate) fn new_with_audio(
+        path: &Path,
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate: u32,
+        rate: u32,
+        hdr: Option<Transfer>,
+        prores: Option<ProRes>,
+        srgb: bool,
+        audio_codec: AudioCodec,
+    ) -> Result<Self> {
         ensure!(
             width > 0
                 && height > 0
@@ -586,7 +768,11 @@ impl Encoder {
         unsafe {
             let path = string(&path.to_string_lossy());
             let url: *mut Object = msg_send![class!(NSURL), fileURLWithPath:path.0];
-            let kind = string(if prores.is_some() { "com.apple.quicktime-movie" } else { "public.mpeg-4" });
+            let kind = string(if prores.is_some() || audio_codec.requires_mov() {
+                "com.apple.quicktime-movie"
+            } else {
+                "public.mpeg-4"
+            });
             let mut error: *mut Object = null_mut();
             let allocated: *mut Object = msg_send![class!(AVAssetWriter), alloc];
             let writer: *mut Object =
@@ -597,51 +783,7 @@ impl Encoder {
                 media_error(error, 0)
             );
             let writer = Obj(writer);
-            let codec = string("aac");
-            let channels = number(2);
-            let sample_rate = number(rate as i64);
-            let audio_bitrate = number(192000);
-            let settings = dictionary(&[
-                ("AVFormatIDKey", &number(0x61616320)),
-                ("AVNumberOfChannelsKey", &channels),
-                ("AVSampleRateKey", &sample_rate),
-                ("AVEncoderBitRateKey", &audio_bitrate),
-            ]);
-            let _ = codec;
-            let media = string("soun");
-            let audio: *mut Object = msg_send![class!(AVAssetWriterInput), assetWriterInputWithMediaType:media.0 outputSettings:settings.0];
-            let _: () = msg_send![audio, retain];
-            let audio = Obj(audio);
-            let _: () = msg_send![audio.0, setExpectsMediaDataInRealTime:NO];
-            let can: objc::runtime::BOOL = msg_send![writer.0, canAddInput:audio.0];
-            ensure!(can == YES, "AVAssetWriter rejected the AAC track");
-            let _: () = msg_send![writer.0, addInput:audio.0];
-            let asbd = AudioDescription {
-                rate: rate as f64,
-                format: 0x6c70636d,
-                flags: 4 | 8,
-                bytes_packet: 4,
-                frames_packet: 1,
-                bytes_frame: 4,
-                channels: 2,
-                bits: 16,
-                reserved: 0,
-            };
-            let mut audio_format = null_mut();
-            status(
-                CMAudioFormatDescriptionCreate(
-                    null_mut(),
-                    &asbd,
-                    0,
-                    null_mut(),
-                    0,
-                    null_mut(),
-                    null_mut(),
-                    &mut audio_format,
-                ),
-                "PCM format creation",
-            )?;
-            let audio_format = Cf(audio_format);
+            let (audio, audio_format) = audio_codec.writer_input(&writer, rate)?;
             let pixel_width = number(width as i64);
             let pixel_height = number(height as i64);
             let pixel_format = number(pixel_format(hdr, prores) as i64);
@@ -704,6 +846,7 @@ impl Encoder {
                 pending_video: VecDeque::new(),
                 audio,
                 audio_format,
+                audio_codec,
                 width,
                 height,
                 fps,
@@ -917,13 +1060,13 @@ impl Encoder {
     /// Acquire a reusable Metal-compatible IOSurface. The caller must
     /// drop temporary texture aliases after completing GPU writes so the pool
     /// can recycle the surface when the encoder releases its input ownership.
-    pub fn pixel_buffer(&mut self, pcm16: &[u8]) -> Result<PixelBuffer> {
-        self.prepare_audio(pcm16)?;
+    pub fn pixel_buffer(&mut self, pcm: &[u8]) -> Result<PixelBuffer> {
+        self.prepare_audio(pcm)?;
         ensure!(
             !self.video_finished && !self.complete,
             "video input is already finished"
         );
-        self.wait_capacity(pcm16)?;
+        self.wait_capacity(pcm)?;
         let mut idle_since = Instant::now();
         loop {
             let mut pixel = null_mut();
@@ -959,7 +1102,7 @@ impl Encoder {
                 !self.needs_resume()?,
                 "IOSurface allocation interrupted: VideoToolbox requires foreground resume"
             );
-            self.service(pcm16)?;
+            self.service(pcm)?;
             ensure!(
                 !self.needs_resume()?,
                 "IOSurface allocation interrupted: VideoToolbox requires foreground resume"
@@ -976,8 +1119,8 @@ impl Encoder {
 
     /// Submit an owned pixel buffer after the caller completes all GPU writes.
     /// It must never modify that surface again after calling this method.
-    pub fn frame_pixel(&mut self, pixel: PixelBuffer, frame: u64, pcm16: &[u8]) -> Result<()> {
-        self.prepare_audio(pcm16)?;
+    pub fn frame_pixel(&mut self, pixel: PixelBuffer, frame: u64, pcm: &[u8]) -> Result<()> {
+        self.prepare_audio(pcm)?;
         ensure!(
             !self.video_finished && !self.complete,
             "video input is already finished"
@@ -994,16 +1137,16 @@ impl Encoder {
                 "wrong VideoToolbox pixel buffer size or format"
             );
         }
-        self.submit_pixel(pixel, frame, pcm16)?;
+        self.submit_pixel(pixel, frame, pcm)?;
         self.video_frames = frame + 1;
-        self.service(pcm16)
+        self.service(pcm)
     }
 
     /// Transfer a completed GPU surface while the compression session is
     /// suspended. This performs no writer service or VideoToolbox calls, so
     /// background quiescence cannot wait on an AVAssetWriter input.
-    pub fn defer_pixel(&mut self, pixel: PixelBuffer, frame: u64, pcm16: &[u8]) -> Result<()> {
-        self.prepare_audio(pcm16)?;
+    pub fn defer_pixel(&mut self, pixel: PixelBuffer, frame: u64, pcm: &[u8]) -> Result<()> {
+        self.prepare_audio(pcm)?;
         ensure!(
             !self.video_finished && !self.complete,
             "video input is already finished"
@@ -1033,8 +1176,8 @@ impl Encoder {
         Ok(())
     }
 
-    fn submit_pixel(&mut self, pixel: PixelBuffer, frame: u64, pcm16: &[u8]) -> Result<()> {
-        self.wait_capacity(pcm16)?;
+    fn submit_pixel(&mut self, pixel: PixelBuffer, frame: u64, pcm: &[u8]) -> Result<()> {
+        self.wait_capacity(pcm)?;
         if self.needs_resume()? {
             self.callbacks
                 .lock()
@@ -1116,8 +1259,8 @@ impl Encoder {
     /// Called on the rendering thread before the app enters the background.
     /// Keep the writer and every unencoded pixel so foreground resume can replay
     /// the original global frame indices without dropping a frame.
-    pub fn suspend(&mut self, pcm16: &[u8]) -> Result<()> {
-        self.prepare_audio(pcm16)?;
+    pub fn suspend(&mut self, pcm: &[u8]) -> Result<()> {
+        self.prepare_audio(pcm)?;
         let code = if self.session.is_null() {
             0
         } else {
@@ -1168,8 +1311,8 @@ impl Encoder {
 
     /// Recreate VideoToolbox on foreground activation and replay retained pixels
     /// in their original frame order. The first encoded frame is forced to IDR.
-    pub fn resume(&mut self, pcm16: &[u8]) -> Result<()> {
-        self.prepare_audio(pcm16)?;
+    pub fn resume(&mut self, pcm: &[u8]) -> Result<()> {
+        self.prepare_audio(pcm)?;
         if !self.needs_resume()? {
             return Ok(());
         }
@@ -1197,8 +1340,8 @@ impl Encoder {
             let Some((frame, pixel)) = next else {
                 break;
             };
-            self.submit_pixel(pixel, frame, pcm16)?;
-            self.service(pcm16)?;
+            self.submit_pixel(pixel, frame, pcm)?;
+            self.service(pcm)?;
         }
         Ok(())
     }
@@ -1335,12 +1478,12 @@ impl Encoder {
         Ok(())
     }
 
-    pub fn frame(&mut self, rgba: &[u8], frame: u64, pcm16: &[u8]) -> Result<()> {
+    pub fn frame(&mut self, rgba: &[u8], frame: u64, pcm: &[u8]) -> Result<()> {
         ensure!(
             rgba.len() == self.width as usize * self.height as usize * 4,
             "wrong RGBA frame size"
         );
-        let pixel = self.pixel_buffer(pcm16)?;
+        let pixel = self.pixel_buffer(pcm)?;
         unsafe {
             status(
                 CVPixelBufferLockBaseAddress(pixel.as_ptr(), 0),
@@ -1368,7 +1511,7 @@ impl Encoder {
                 "pixel buffer unlock",
             )?;
         }
-        self.frame_pixel(pixel, frame, pcm16)
+        self.frame_pixel(pixel, frame, pcm)
     }
 
     fn in_flight(&self) -> Result<usize> {
@@ -1398,8 +1541,8 @@ impl Encoder {
         status(code, "VideoToolbox bounded-window completion")
     }
 
-    fn wait_capacity(&mut self, pcm16: &[u8]) -> Result<()> {
-        self.service(pcm16)?;
+    fn wait_capacity(&mut self, pcm: &[u8]) -> Result<()> {
+        self.service(pcm)?;
         let idle_since = Instant::now();
         while self.in_flight()? >= MAX_IN_FLIGHT_VIDEO {
             if self.needs_resume()? {
@@ -1408,7 +1551,7 @@ impl Encoder {
             if !self.bounded_frame_delay {
                 self.complete_oldest_frame()?;
             }
-            self.service(pcm16)?;
+            self.service(pcm)?;
             if self.in_flight()? < MAX_IN_FLIGHT_VIDEO {
                 break;
             }
@@ -1423,7 +1566,7 @@ impl Encoder {
         Ok(())
     }
 
-    fn drain_callbacks(&mut self, pcm16: &[u8]) -> Result<()> {
+    fn drain_callbacks(&mut self, pcm: &[u8]) -> Result<()> {
         loop {
             let sample = {
                 let mut state = self
@@ -1460,7 +1603,7 @@ impl Encoder {
                 .samples
                 .contains_key(&self.next_output_frame);
             if has_next && self.pending_video.len() >= MAX_PENDING_VIDEO {
-                self.pump(pcm16, PumpGoal::MakeRoom)?;
+                self.pump(pcm, PumpGoal::MakeRoom)?;
                 continue;
             }
             return Ok(());
@@ -1482,12 +1625,12 @@ impl Encoder {
         Ok(())
     }
 
-    fn service(&mut self, pcm16: &[u8]) -> Result<()> {
-        self.drain_callbacks(pcm16)?;
+    fn service(&mut self, pcm: &[u8]) -> Result<()> {
+        self.drain_callbacks(pcm)?;
         // The writer starts only after the first asynchronous sample supplies
         // its H.264 format description. Unknown is normal before that point.
         if self.video.is_some() {
-            self.pump(pcm16, PumpGoal::Available)?;
+            self.pump(pcm, PumpGoal::Available)?;
         }
         Ok(())
     }
@@ -1578,10 +1721,11 @@ impl Encoder {
             };
             let error: *mut Object = msg_send![self.writer.0, error];
             format!(
-                "status={state_name}({state}); video={} frames @ {} fps, pending={}; audio={}/{} frames @ {} Hz; {}",
+                "status={state_name}({state}); video={} frames @ {} fps, pending={}; audio={} {}/{} frames @ {} Hz; {}",
                 self.video_frames,
                 self.fps,
                 self.pending_video.len(),
+                self.audio_codec.name(),
                 self.audio_frames,
                 self.audio_total.unwrap_or(0),
                 self.rate,
@@ -1606,12 +1750,14 @@ impl Encoder {
         }
         Ok(())
     }
-    fn prepare_audio(&mut self, pcm16: &[u8]) -> Result<()> {
+    fn prepare_audio(&mut self, pcm: &[u8]) -> Result<()> {
+        let bytes_per_frame = self.audio_codec.bytes_per_frame();
         ensure!(
-            pcm16.len() % 4 == 0,
-            "PCM data must contain complete stereo frames"
+            pcm.len() % bytes_per_frame == 0,
+            "{} input must contain complete stereo PCM frames ({bytes_per_frame} bytes each)",
+            self.audio_codec.name()
         );
-        let total = pcm16.len() / 4;
+        let total = pcm.len() / bytes_per_frame;
         ensure!(
             self.audio_total.map_or(true, |previous| previous == total),
             "PCM length changed during rendering"
@@ -1619,9 +1765,10 @@ impl Encoder {
         self.audio_total = Some(total);
         Ok(())
     }
-    fn append_audio(&mut self, pcm16: &[u8], until: usize) -> Result<()> {
+    fn append_audio(&mut self, pcm: &[u8], until: usize) -> Result<()> {
         let count = (until - self.audio_frames).min(1024);
-        let data = &pcm16[self.audio_frames * 4..(self.audio_frames + count) * 4];
+        let size = self.audio_codec.bytes_per_frame();
+        let data = &pcm[self.audio_frames * size..(self.audio_frames + count) * size];
         // Bound temporary Objective-C allocations even when a blocked video
         // input needs a large amount of ready audio to advance interleaving.
         objc::rc::autoreleasepool(|| -> Result<()> {
@@ -1656,8 +1803,10 @@ impl Encoder {
                         epoch: 0,
                     },
                 };
-                let mut sample = null_mut();
-                let size = 4usize;
+                // One PCM sample is a complete interleaved stereo frame.
+                // A single timing entry and size apply to every frame in the
+                // buffer; advance this sample clock only after append succeeds.
+                let mut sample = Cf(null_mut());
                 status(
                     CMSampleBufferCreateReady(
                         null_mut(),
@@ -1668,19 +1817,19 @@ impl Encoder {
                         &timing,
                         1,
                         &size,
-                        &mut sample,
+                        &mut sample.0,
                     ),
                     "PCM sample creation",
                 )?;
-                self.append_ready(&self.audio, &Cf(sample), "audio")?;
+                self.append_ready(&self.audio, &sample, "audio")?;
             }
             Ok(())
         })?;
         self.audio_frames += count;
         Ok(())
     }
-    fn pump(&mut self, pcm16: &[u8], goal: PumpGoal) -> Result<()> {
-        let total = pcm16.len() / 4;
+    fn pump(&mut self, pcm: &[u8], goal: PumpGoal) -> Result<()> {
+        let total = pcm.len() / self.audio_codec.bytes_per_frame();
         let audio_limit = ((self.video_frames as f64 * self.rate as f64 / self.fps as f64).round()
             as usize)
             .min(total);
@@ -1723,7 +1872,7 @@ impl Encoder {
                 } else {
                     audio_limit
                 };
-                self.append_audio(pcm16, until)?;
+                self.append_audio(pcm, until)?;
                 progressed = true;
             }
             if self.audio_frames == total && !self.audio_finished {
@@ -1761,9 +1910,9 @@ impl Encoder {
             }
         }
     }
-    pub fn finish(&mut self, pcm16: &[u8]) -> Result<()> {
+    pub fn finish(&mut self, pcm: &[u8]) -> Result<()> {
         ensure!(
-            self.try_finish(pcm16)?,
+            self.try_finish(pcm)?,
             "VideoToolbox interrupted; resume before finalizing the video"
         );
         Ok(())
@@ -1771,12 +1920,12 @@ impl Encoder {
 
     /// Returns false after a recoverable interruption. The lifecycle gate must
     /// wait for foreground activation, call resume, then try finishing again.
-    pub fn try_finish(&mut self, pcm16: &[u8]) -> Result<bool> {
+    pub fn try_finish(&mut self, pcm: &[u8]) -> Result<bool> {
         if self.complete {
             return Ok(true);
         }
         ensure!(self.video_frames > 0, "render contains no video frames");
-        self.prepare_audio(pcm16)?;
+        self.prepare_audio(pcm)?;
         if self.needs_resume()? {
             return Ok(false);
         }
@@ -1799,7 +1948,7 @@ impl Encoder {
             return Ok(false);
         }
         status(code, "VideoToolbox final completion")?;
-        self.drain_callbacks(pcm16)?;
+        self.drain_callbacks(pcm)?;
         ensure!(
             self.in_flight()? == 0,
             "VideoToolbox final completion left pending frame tokens"
@@ -1814,7 +1963,7 @@ impl Encoder {
             self.next_output_frame,
             self.video_frames
         );
-        self.pump(pcm16, PumpGoal::Finish)?;
+        self.pump(pcm, PumpGoal::Finish)?;
         unsafe {
             let ok: objc::runtime::BOOL = msg_send![self.writer.0, finishWriting];
             ensure!(ok == YES, "Cannot finalize video: {}", self.error());
@@ -2268,6 +2417,131 @@ mod tests {
             );
             eprintln!("Native MP4 verified {width}x{height}: {frames} frames, {audio_frames} PCM frames, {media_duration:.3}s");
         });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn apple_lossless_audio_mov_round_trip() {
+        use std::process::Command;
+
+        const RATE: u32 = 48_000;
+        const FPS: u32 = 30;
+        const FRAMES: u64 = 13;
+        const SIZE: u32 = 64;
+        // Whole ALAC packets and an exact MOV duration at the standard 600 Hz
+        // movie scale; the audio feed still crosses interleaving chunk boundaries.
+        const AUDIO_FRAMES: usize = 20_480;
+        let directory = tempfile::tempdir().unwrap();
+        for (codec, file) in [
+            (AudioCodec::Pcm16, "native-audio-pcm16.mov"),
+            (AudioCodec::Pcm24, "native-audio-pcm24.mov"),
+            (AudioCodec::Pcm32, "native-audio-pcm32.mov"),
+            (AudioCodec::Alac24, "native-audio-alac24.mov"),
+        ] {
+            let path = directory.path().join(file);
+            let bits = codec.bits_per_sample();
+            let pad = (4 - bits / 8) as usize;
+            let mut audio = Vec::with_capacity(AUDIO_FRAMES * codec.bytes_per_frame());
+            let mut expected = Vec::with_capacity(AUDIO_FRAMES * 8);
+            let mut value = 0x89ab_cdef_u32;
+            for _ in 0..AUDIO_FRAMES * 2 {
+                // Vary both channels; the lowest retained byte must also
+                // survive, including the bits beyond a 16-bit source.
+                value = value.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let mut sample = value.to_le_bytes();
+                audio.extend_from_slice(&sample[pad..]);
+                sample[..pad].fill(0);
+                expected.extend_from_slice(&sample);
+            }
+            objc::rc::autoreleasepool(|| {
+                let mut encoder = Encoder::new_with_audio(
+                    &path, SIZE, SIZE, FPS, 2_000_000, RATE, None, None, false, codec,
+                )
+                .unwrap_or_else(|err| panic!("Opening {codec:?}: {err:#}"));
+                let rgba = [128, 128, 128, 255].repeat((SIZE * SIZE) as usize);
+                for frame in 0..FRAMES {
+                    if frame == 6 {
+                        let written = encoder.audio_frames;
+                        encoder.suspend(&audio).unwrap();
+                        assert!(encoder.needs_resume().unwrap());
+                        assert_eq!(encoder.audio_frames, written);
+                        encoder.resume(&audio).unwrap();
+                        assert!(!encoder.needs_resume().unwrap());
+                    }
+                    encoder.frame(&rgba, frame, &audio).unwrap();
+                }
+                encoder.finish(&audio).unwrap();
+                assert_eq!(encoder.audio_frames, AUDIO_FRAMES);
+            });
+            if let Some(folder) = std::env::var_os("PHI_TKC_APPLE_SMOKE_ARTIFACTS") {
+                let folder = std::path::PathBuf::from(folder);
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::copy(&path, folder.join(file)).unwrap();
+            }
+
+            // Independent container/decoder verification on the macOS smoke
+            // runner. These tools are test-only; the writer has no subprocesses.
+            let probe = Command::new("ffprobe")
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "a",
+                    "-show_entries",
+                    "stream=codec_name,sample_rate,channels,bits_per_sample,bits_per_raw_sample,start_time,duration",
+                    "-of",
+                    "default=noprint_wrappers=1",
+                ])
+                .arg(&path)
+                .output()
+                .expect("ffprobe is required for Apple audio smoke");
+            assert!(
+                probe.status.success(),
+                "{}",
+                String::from_utf8_lossy(&probe.stderr)
+            );
+            let metadata = String::from_utf8(probe.stdout).unwrap();
+            let field = |key: &str| {
+                metadata
+                    .lines()
+                    .filter_map(|line| line.split_once('='))
+                    .find_map(|(name, value)| (name == key).then_some(value))
+            };
+            assert_eq!(
+                metadata.lines().filter(|line| line.starts_with("codec_name=")).count(),
+                1
+            );
+            assert_eq!(field("sample_rate"), Some("48000"));
+            assert_eq!(field("channels"), Some("2"));
+            let first_pts: f64 = field("start_time").unwrap().parse().unwrap();
+            let duration: f64 = field("duration").unwrap().parse().unwrap();
+            assert!(first_pts.abs() < 0.5 / f64::from(RATE), "{metadata}");
+            assert!((duration * f64::from(RATE) - AUDIO_FRAMES as f64).abs() < 0.5, "{metadata}");
+            let depth = bits.to_string();
+            if codec == AudioCodec::Alac24 {
+                assert_eq!(field("codec_name"), Some("alac"));
+                assert_eq!(field("bits_per_raw_sample"), Some(depth.as_str()));
+            } else {
+                let le = format!("pcm_s{bits}le");
+                let be = format!("pcm_s{bits}be");
+                assert!(matches!(field("codec_name"), Some(name) if name == le || name == be), "{metadata}");
+                assert_eq!(field("bits_per_sample"), Some(depth.as_str()));
+            }
+            let decoded = Command::new("ffmpeg")
+                .args(["-v", "error", "-i"])
+                .arg(&path)
+                .args(["-map", "0:a:0", "-c:a", "pcm_s32le", "-f", "s32le", "pipe:1"])
+                .output()
+                .expect("ffmpeg is required for Apple audio smoke");
+            assert!(decoded.status.success(), "{}", String::from_utf8_lossy(&decoded.stderr));
+            assert_eq!(decoded.stdout.len(), expected.len(), "{codec:?} decoded audio length");
+            assert_eq!(
+                decoded.stdout.iter().zip(&expected).position(|(actual, expected)| actual != expected),
+                None,
+                "{codec:?} changed a decoded PCM byte"
+            );
+            eprintln!("Native MOV verified {}: {AUDIO_FRAMES} bit-exact stereo frames after resume", codec.name());
+        }
     }
 
     #[test]

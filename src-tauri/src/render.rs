@@ -566,14 +566,14 @@ impl RenderConfig {
     }
 
     #[cfg(any(target_os = "android", target_os = "ios", feature = "apple-render-check", test))]
-    pub(crate) fn native_output_extension(&self) -> std::result::Result<&'static str, &'static str> {
-        // Legacy native presets send the default FLAC setting but native
-        // pipelines choose their own audio codec (AAC or Android ProRes PCM).
-        // An explicit selection for the new codecs must never silently fall back.
-        if matches!(self.requested_audio_format()?, AudioFormat::Lpcm(_) | AudioFormat::Alac) {
-            return Err("LPCM and ALAC audio selection is not supported by the native renderer");
+    pub(crate) fn native_output_extension(&self, supports_lossless_audio: bool) -> std::result::Result<&'static str, &'static str> {
+        let lossless = self.requested_audio_format()?.lossless_name().is_some();
+        // Older settings may ask for FLAC/WAV even though the native pipelines
+        // use AAC (or PCM for Android ProRes). Never downgrade explicit LPCM/ALAC.
+        if lossless && !supports_lossless_audio {
+            return Err("LPCM and ALAC audio selection is not supported by the Android renderer");
         }
-        Ok(if prores_profile(&self.video_codec).is_some() { "mov" } else { "mp4" })
+        Ok(if lossless || prores_profile(&self.video_codec).is_some() { "mov" } else { "mp4" })
     }
 
     /// Keep the requested canvas intact; encoders require even dimensions.
@@ -1883,7 +1883,8 @@ mod render_config_tests {
             assert_eq!(config.requested_audio_format(), Ok(format));
             assert_eq!(config.output_extension(), Ok("mov"));
             if format.lossless_name().is_some() {
-                assert!(config.native_output_extension().is_err());
+                assert!(config.native_output_extension(false).is_err());
+                assert_eq!(config.native_output_extension(true), Ok("mov"));
             }
         }
         for (input, bit) in [("alac", Some(24)), ("lpcm", Some(20)), ("mp3", Some(16)), ("unknown", None)] {
@@ -1893,9 +1894,11 @@ mod render_config_tests {
         }
         config.audio_format = "flac".into();
         config.audio_bit = None;
-        assert_eq!(config.native_output_extension(), Ok("mp4"));
+        assert_eq!(config.native_output_extension(false), Ok("mp4"));
+        assert_eq!(config.native_output_extension(true), Ok("mp4"));
         config.video_codec = "prores_422_hq".into();
-        assert_eq!(config.native_output_extension(), Ok("mov"));
+        assert_eq!(config.native_output_extension(false), Ok("mov"));
+        assert_eq!(config.native_output_extension(true), Ok("mov"));
     }
 
     #[test]

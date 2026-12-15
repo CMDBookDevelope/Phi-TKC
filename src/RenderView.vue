@@ -146,6 +146,7 @@ import type { ChartInfo, RenderConfig, Task } from './model';
 import { rhythmNoteNames, rhythmOutputResolution, withRhythmDefaults } from './rhythmConfig';
 import { VForm } from 'vuetify/components';
 import ConfigView from './components/ConfigView.vue';
+import RenderActionChevron from './components/RenderActionChevron.vue';
 import RenderProgressBar from './components/RenderProgressBar.vue';
 import moment from 'moment';
 import * as dialog from '@tauri-apps/plugin-dialog';
@@ -659,13 +660,13 @@ function resetAndGoChoose() {
       <div id="render-preset-controls" class="render-preset-controls"></div>
       <button type="button" class="bar-btn blur-glass render-forward-action" @click="moveNext">
         <span>{{ workbenchEnabled || step === 'options' ? t('render') : t('next-step') }}</span>
-        <v-icon icon="mdi-chevron-right" size="20" />
+        <RenderActionChevron />
       </button>
     </footer>
     <div v-if="workbenchEnabled && step === 'config'" class="workbench-next">
       <button type="button" class="bar-btn blur-glass render-forward-action" @click="moveNext">
         <span>{{ t('next-step') }}</span>
-        <v-icon icon="mdi-chevron-right" size="20" />
+        <RenderActionChevron />
       </button>
     </div>
 

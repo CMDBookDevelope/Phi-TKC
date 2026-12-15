@@ -93,7 +93,7 @@ impl Task {
         cover_dir: Option<&Path>,
     ) -> Result<Self> {
         #[cfg(any(target_os = "android", target_os = "ios", feature = "apple-render-check"))]
-        let video = params.config.native_output_extension().map_err(anyhow::Error::msg)?;
+        let video = params.config.native_output_extension(!cfg!(target_os = "android")).map_err(anyhow::Error::msg)?;
         #[cfg(not(any(target_os = "android", target_os = "ios", feature = "apple-render-check")))]
         let video = params.config.output_extension().map_err(anyhow::Error::msg)?;
         let mut fs = fs::fs_from_file(&params.path)?;

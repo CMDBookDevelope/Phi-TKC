@@ -134,7 +134,7 @@ en:
   volume-sfx: SFX Volume
   audio-format: Audio Format
   audio-bit-depth: Bit Depth
-  lossless-audio-unavailable: LPCM and ALAC require a compatible desktop renderer or remote server.
+  lossless-audio-unavailable: This renderer does not support LPCM or ALAC. Use iOS, desktop, or a compatible remote server.
   lossless-audio-mov: LPCM and ALAC export in a MOV container.
   ending-length: Ending Duration
   disable-loading: Skip Loading
@@ -342,7 +342,7 @@ zh-CN:
   volume-sfx: 音效音量
   audio-format: 音频格式
   audio-bit-depth: 位深度
-  lossless-audio-unavailable: LPCM 和 ALAC 需要支持该编码的桌面渲染器或远程服务器。
+  lossless-audio-unavailable: 当前渲染器不支持 LPCM 或 ALAC。请使用 iOS、桌面端或兼容的远程服务器。
   lossless-audio-mov: LPCM 和 ALAC 使用 MOV 容器导出。
   ending-length: 结算时长
   disable-loading: 渲染时跳过加载
@@ -436,6 +436,7 @@ import { isAndroid, isMobile } from '@/platform';
 import { configuredRemoteBase, remoteAccessToken } from '@/renderServerConnection';
 import { OptionCombobox, OptionSelect, OptionSwitch, OptionTextField } from './optionControls';
 import ConfigCategoryWheel from './ConfigCategoryWheel.vue';
+import RenderActionChevron from './RenderActionChevron.vue';
 import { useWorkbenchSettings } from './workbenchSettings';
 
 const props = withDefaults(defineProps<{
@@ -613,7 +614,7 @@ const audioBit = ref<number | undefined>(undefined);
 const remoteBase = props.presetTarget ? configuredRemoteBase() : '';
 const remoteAudioFormats = ref<string[]>([]);
 const supportsAudioFormat = (format: string) => !losslessMov(format)
-  || (remoteBase ? remoteAudioFormats.value.includes(format) : !mobile);
+  || (remoteBase ? remoteAudioFormats.value.includes(format) : !android);
 const audioFormatItems = computed(() => AUDIO_FORMATS.map(item => ({
   ...item,
   props: { disabled: !supportsAudioFormat(item.value) },
@@ -891,17 +892,6 @@ const DEFAULT_PRESET: Preset = {
 const presets = ref([DEFAULT_PRESET]);
 const preset = ref(DEFAULT_PRESET);
 const presetExpanded = ref(false);
-const presetChevron = ref<SVGPolylineElement>();
-watch(presetExpanded, (expanded) => {
-  if (!presetChevron.value) return;
-  gsap.to(presetChevron.value, {
-    attr: { points: expanded ? '16 4 8 12 16 20' : '8 4 16 12 8 20' },
-    duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 0.5,
-    ease: 'power1.inOut',
-    overwrite: true,
-  });
-});
-onUnmounted(() => { if (presetChevron.value) gsap.killTweensOf(presetChevron.value); });
 const settingsScroll = ref<HTMLElement>();
 const workbenchSettingsId = `render-settings-${useId()}`;
 const wheelCategories = computed(() => categories.map(({ labelKey, ...category }) => ({ ...category, label: t(labelKey) })));
@@ -1695,9 +1685,7 @@ async function replacePreset() {
       <div class="preset-controls" :class="{ 'is-expanded': presetExpanded, 'is-inline': !props.presetTarget }" @keydown.esc="presetExpanded = false">
         <button type="button" class="preset-toggle blur-glass" :aria-expanded="presetExpanded" aria-controls="render-preset-drawer" @click="presetExpanded = !presetExpanded">
           <span>{{ t('preset-button') }}</span>
-          <svg class="preset-chevron" :class="{ 'is-open': presetExpanded }" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <polyline ref="presetChevron" points="8 4 16 12 8 20" />
-          </svg>
+          <RenderActionChevron :left="!presetExpanded" />
         </button>
         <Transition name="preset-reveal">
           <div v-if="presetExpanded" id="render-preset-drawer" class="preset-drawer blur-glass" role="group" :aria-label="t('presets')">
@@ -2023,9 +2011,6 @@ async function replacePreset() {
   cursor: pointer;
 }
 .preset-toggle:focus-visible { outline: 2px solid var(--main-color); outline-offset: 3px; }
-.preset-chevron {
-  flex-shrink: 0;
-}
 .preset-drawer {
   position: absolute;
   left: 124px;
@@ -2060,7 +2045,6 @@ async function replacePreset() {
   .preset-controls.is-inline .preset-drawer { width: min(460px, calc(100vw - 88px)); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .preset-chevron,
   .preset-reveal-enter-active,
   .preset-reveal-leave-active { transition: none; }
 }

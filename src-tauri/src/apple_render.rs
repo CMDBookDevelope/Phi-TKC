@@ -5,9 +5,9 @@ use mobile_hdr::{P010, Transfer};
 use crate::{
     apple_frames::{initialize_render_target, MetalFrames},
     apple_lifecycle::RenderActivity,
-    apple_media::{Encoder, ProRes},
+    apple_media::{AudioCodec, Encoder, ProRes},
     common::RenderProgress,
-    render::{build_player, stereo_gains, stereo_pan, RenderParams},
+    render::{build_player, stereo_gains, stereo_pan, AudioFormat, RenderParams},
 };
 use anyhow::{bail, Context, Result};
 use log::info;
@@ -61,7 +61,7 @@ pub struct RenderRequest {
 }
 
 pub fn run(request: RenderRequest, on_progress: impl Fn(crate::common::RenderProgress) + 'static) -> Result<crate::common::RenderStats> {
-    request.params.config.native_output_extension().map_err(anyhow::Error::msg)?;
+    request.params.config.native_output_extension(true).map_err(anyhow::Error::msg)?;
     let output = crate::output_guard::OutputGuard::new(&request.output_path)?;
     let cancel = request.request_cancel.clone();
     let mut request = request;
@@ -129,6 +129,14 @@ async fn render_async(
     let check_cancel = || check_canceled(&request.request_cancel);
     activity.checkpoint(check_cancel, finish_gpu)?;
     let params = request.params;
+    let audio_codec = match params.config.requested_audio_format().map_err(anyhow::Error::msg)? {
+        AudioFormat::Lpcm(16) => AudioCodec::Pcm16,
+        AudioFormat::Lpcm(24) => AudioCodec::Pcm24,
+        AudioFormat::Lpcm(32) => AudioCodec::Pcm32,
+        AudioFormat::Lpcm(_) => bail!("unsupported LPCM sample depth"),
+        AudioFormat::Alac => AudioCodec::Alac24,
+        _ => AudioCodec::Aac,
+    };
     let transfer = Transfer::from_config(&params.config);
     let prores = ProRes::parse(&params.config.video_codec);
     let alpha = prores.is_some_and(|profile| profile.alpha);
@@ -310,38 +318,31 @@ async fn render_async(
     activity.checkpoint(check_cancel, finish_gpu)?;
 
     let sample_rate = params.config.target_audio.max(8000) as usize;
-    let pcm = resample_pcm(&output, SAMPLE_RATE, sample_rate);
-    let pcm16 = pcm_f32_to_i16(&pcm);
-    info!(
-        "audio ready: {} samples @ {} Hz ({:.1}s)",
-        pcm.len() / 2,
-        sample_rate,
-        pcm.len() as f64 / 2. / sample_rate as f64
-    );
-    drop(pcm);
+    let ss = if params.config.disable_loading { O } else { 0.1 };
+    let first_frame = (ss * sample_rate as f64).round() as usize;
+    let last_frame = (video_length * sample_rate as f64) as usize;
+    let pcm = mix_to_pcm(&output, SAMPLE_RATE, sample_rate, first_frame..last_frame,
+        audio_codec.bits_per_sample(), check_cancel)?;
     drop(output);
-
-    let ss = if params.config.disable_loading {
-        O
-    } else {
-        0.1
+    let frames = pcm.len() / audio_codec.bytes_per_frame();
+    anyhow::ensure!(frames > 0, "render duration contains no audio frames");
+    let audio = pcm.as_slice();
+    let audio_log = match audio_codec {
+        AudioCodec::Aac => "AAC 192 kb/s".to_owned(),
+        AudioCodec::Alac24 => "ALAC 24-bit".to_owned(),
+        codec => format!("LPCM {}-bit", codec.bits_per_sample()),
     };
-    let ss_samples = (ss * sample_rate as f64).round() as usize * 2;
-    let start_bytes = (ss_samples * 2).min(pcm16.len());
-    let end_bytes = (((video_length * sample_rate as f64) as usize) * 4).min(pcm16.len());
-    let pcm16 = &pcm16[start_bytes..end_bytes.max(start_bytes)];
     crate::apple_platform::debug_log(&format!(
-        "audio: skipped {ss:.3}s, kept {} frames ({:.3}s) from {:.3}s",
-        pcm16.len() / 4,
-        pcm16.len() as f64 / 4. / sample_rate as f64,
-        start_bytes as f64 / 4. / sample_rate as f64
+        "audio: {audio_log}, {sample_rate} Hz stereo, {frames} frames ({:.3}s), skipped {ss:.3}s",
+        frames as f64 / sample_rate as f64,
     ));
 
     on_progress(RenderProgress::Mixing(1.));
     on_progress(RenderProgress::Preparing);
     let bitrate = if prores.is_some() { 0 } else { bitrate_bps(&params.config)? };
     activity.checkpoint(check_cancel, finish_gpu)?;
-    let mut encoder = Encoder::new_with_prores(
+    crate::mobile_diagnostics::record_render_stage(&format!("opening Apple media writer ({audio_log})"));
+    let mut encoder = Encoder::new_with_audio(
         &request.output_path,
         vw,
         vh,
@@ -351,7 +352,8 @@ async fn render_async(
         transfer,
         prores,
         params.config.color_space.eq_ignore_ascii_case("srgb"),
-    )?;
+        audio_codec,
+    ).with_context(|| format!("creating Apple media writer ({audio_log})"))?;
     let size = (game_width, game_height);
     let target = Rc::new(if transfer.is_some() {
         MSRenderTarget::new_hdr(size, 1)
@@ -427,7 +429,7 @@ async fn render_async(
                 &activity,
                 &mut gpu_frames,
                 &mut encoder,
-                pcm16,
+                audio,
                 check_cancel,
             )? {
                 fps_timer = Instant::now();
@@ -453,9 +455,9 @@ async fn render_async(
             unsafe { get_internal_gl() }.flush();
             let texture = rendered.texture.raw_miniquad_texture_handle();
             let output_index = frame - skip;
-            gpu_frames.drain_ready(&mut encoder, pcm16)?;
+            gpu_frames.drain_ready(&mut encoder, audio)?;
             if gpu_frames.at_capacity() {
-                gpu_frames.drain_one(&mut encoder, pcm16)?;
+                gpu_frames.drain_one(&mut encoder, audio)?;
             }
             // The pool bounds both queues. Drain a completed GPU lease before
             // acquiring the next one; VT owns every surface after frame_pixel.
@@ -464,14 +466,14 @@ async fn render_async(
                     &activity,
                     &mut gpu_frames,
                     &mut encoder,
-                    pcm16,
+                    audio,
                     check_cancel,
                 )? {
                     fps_timer = Instant::now();
                     fps_frames = encoder.encoded_frames();
                     realtime_fps = 0.;
                 }
-                match encoder.pixel_buffer(pcm16) {
+                match encoder.pixel_buffer(audio) {
                     Ok(pixel) => break pixel,
                     Err(_) if encoder.needs_resume()? => continue,
                     Err(error) => return Err(error),
@@ -481,7 +483,7 @@ async fn render_async(
                 texture.read_pixels(miniquad_context(), &mut hdr.rgba);
                 hdr.convert(&mut p010);
                 encoder.write_hdr_pixel(&pixel, &p010)?;
-                encoder.frame_pixel(pixel, output_index, pcm16)?;
+                encoder.frame_pixel(pixel, output_index, audio)?;
             } else {
                 gpu_frames
                 .enqueue(
@@ -515,12 +517,12 @@ async fn render_async(
             &activity,
             &mut gpu_frames,
             &mut encoder,
-            pcm16,
+            audio,
             check_cancel,
         )?;
-        gpu_frames.drain_all(&mut encoder, pcm16)?;
+        gpu_frames.drain_all(&mut encoder, audio)?;
         if encoder
-            .try_finish(pcm16)
+            .try_finish(audio)
             .context("Apple media finalization")?
         {
             break;
@@ -560,7 +562,7 @@ fn prepare_encoder(
     activity: &RenderActivity,
     frames: &mut MetalFrames,
     encoder: &mut Encoder,
-    pcm16: &[u8],
+    audio: &[u8],
     check_cancel: impl Fn() -> Result<()> + Copy,
 ) -> Result<bool> {
     let mut resumed = false;
@@ -569,8 +571,8 @@ fn prepare_encoder(
         if activity.checkpoint(check_cancel, || {
             frames.wait_all()?;
             finish_gpu()?;
-            encoder.suspend(pcm16)?;
-            frames.defer_all(encoder, pcm16)
+            encoder.suspend(audio)?;
+            frames.defer_all(encoder, audio)
         })? {
             resumed = true;
             retry_since = Instant::now();
@@ -580,9 +582,9 @@ fn prepare_encoder(
         }
         frames.wait_all()?;
         finish_gpu()?;
-        encoder.suspend(pcm16)?;
-        frames.defer_all(encoder, pcm16)?;
-        encoder.resume(pcm16)?;
+        encoder.suspend(audio)?;
+        frames.defer_all(encoder, audio)?;
+        encoder.resume(audio)?;
         if !encoder.needs_resume()? {
             return Ok(true);
         }
@@ -597,34 +599,67 @@ fn prepare_encoder(
     }
 }
 
-fn pcm_f32_to_i16(input: &[f32]) -> Vec<u8> {
-    input
-        .iter()
-        .flat_map(|&value| ((value.clamp(-1., 1.) * 32767.).round() as i16).to_le_bytes())
-        .collect()
-}
-
-fn resample_pcm(input: &[f32], from: usize, to: usize) -> Vec<f32> {
-    if from == to {
-        return input.to_vec();
-    }
+/// Resample directly into the selected stereo PCM representation, after
+/// choosing the same trim interval as the video. Do not quantize to i16 first.
+fn mix_to_pcm(
+    input: &[f32],
+    from: usize,
+    to: usize,
+    keep: std::ops::Range<usize>,
+    bits: u32,
+    check_cancel: impl Fn() -> Result<()>,
+) -> Result<Vec<u8>> {
+    anyhow::ensure!(matches!(bits, 16 | 24 | 32), "invalid Apple PCM depth");
     let frames = input.len() / 2;
     let ratio = from as f64 / to as f64;
     let out_frames = (frames as f64 / ratio) as usize;
-    let mut out = vec![0.0f32; out_frames * 2];
-    for index in 0..out_frames {
+    let start = keep.start.min(out_frames);
+    let end = keep.end.min(out_frames).max(start);
+    let bytes_per_sample = (bits / 8) as usize;
+    let byte_count = (end - start).checked_mul(bytes_per_sample * 2)
+        .context("Apple audio buffer size overflow")?;
+    let mut pcm = Vec::new();
+    pcm.try_reserve_exact(byte_count).context("allocating Apple PCM buffer")?;
+    let scale = ((1u64 << (bits - 1)) - 1) as f64;
+    for index in start..end {
+        if index % 4096 == 0 { check_cancel()?; }
         let position = index as f64 * ratio;
         let base = position.floor() as usize;
         let frac = (position - base as f64) as f32;
-        let next = (base + 1).min(frames.saturating_sub(1));
+        let next = (base + 1).min(frames - 1);
         for channel in 0..2 {
             let a = input.get(base * 2 + channel).copied().unwrap_or(0.);
-            let b = input.get(next * 2 + channel).copied().unwrap_or(0.);
-            out[index * 2 + channel] = a + (b - a) * frac;
+            let b = input[next * 2 + channel];
+            let value = (a + (b - a) * frac).clamp(-1., 1.);
+            let sample = if bits == 16 {
+                // Match the previous AAC source quantization.
+                (value * 32767.).round() as i32
+            } else {
+                (f64::from(value) * scale).round() as i32
+            };
+            pcm.extend_from_slice(&sample.to_le_bytes()[..bytes_per_sample]);
         }
     }
-    out
+    check_cancel()?;
+    Ok(pcm)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apple_pcm_preserves_stereo_trim_and_low_level_detail() {
+        let input = [0.5, -0.5, 1.0 / 131_072., -1.0 / 131_072., 2., -2.];
+        let pcm = |bits| mix_to_pcm(&input, 48_000, 48_000, 1..3, bits, || Ok(())).unwrap();
+        assert_eq!(pcm(16), [0, 0, 0, 0, 255, 127, 1, 128]);
+        assert_eq!(pcm(24), [64, 0, 0, 192, 255, 255, 255, 255, 127, 1, 0, 128]);
+        assert_eq!(pcm(32), [0, 64, 0, 0, 0, 192, 255, 255, 255, 255, 255, 127, 1, 0, 0, 128]);
+        assert_eq!(mix_to_pcm(&[0., 1., 1., 0.], 1, 2, 1..2, 16, || Ok(())).unwrap(), [0, 64, 0, 64]);
+        assert!(mix_to_pcm(&[], 44_100, 48_000, 0..10, 24, || Ok(())).unwrap().is_empty());
+    }
+}
+
 fn normalize_config(config: &mut crate::render::RenderConfig) -> Result<()> {
     config.target_audio = 48_000;
     if let Some(profile) = ProRes::parse(&config.video_codec) {
