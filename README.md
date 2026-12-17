@@ -112,5 +112,5 @@ Vue 前端位于 `src/`，Rust 入口和渲染服务位于 `src-tauri/src/`，�
 ## 致谢与许可
 
 - Phi-TKC 分叉自 [Winamin/Phi-TK](https://github.com/Winamin/Phi-TK)。独立无头命令行和渲染核心分别维护在 [Phi-TK-cli](https://github.com/CMDBookDevelope/Phi-TK-cli) 和 [Phi-TKC-render-lib](https://github.com/CMDBookDevelope/Phi-TKC-render-lib)。图形框架见 [prpr-macroquad](https://github.com/CMDBookDevelope/prpr-macroquad) 和 [prpr-miniquad](https://github.com/CMDBookDevelope/prpr-miniquad)。
-- 噪域数据模型与事件求值移植自 [Ameiro-sudo/Phi-TK 的 `noise-build` 分支](https://github.com/Ameiro-sudo/Phi-TK/tree/noise-build)。噪域遮罩与配色参考 [ziheng18/block-area-edit](https://github.com/ziheng18/block-area-edit)。
+- 游玩中的噪域（BA / `blockAreaList`）渲染样式与效果逻辑参考并适配自 [Phira-Pro/Phira-Pro](https://github.com/Phira-Pro/Phira-Pro/tree/3572792895ed4bff00b8cfe32860a74b5be70552)，基准源码版本为 [`3572792`](https://github.com/Phira-Pro/Phira-Pro/commit/3572792895ed4bff00b8cfe32860a74b5be70552)。该项目采用 GPL-3.0-only；其完整许可见上游仓库。
 - 本项目采用 GNU GPL v3，详见 [LICENSE](LICENSE)。部分代码由 AI 辅助编写或修改。
