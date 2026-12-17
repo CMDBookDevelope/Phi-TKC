@@ -102,6 +102,12 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+@property --title-glint-progress {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
 .title-glint-easter-egg {
   display: inline-flex;
   align-items: center;
@@ -114,12 +120,16 @@ onBeforeUnmount(() => {
 
 .title-glint-easter-egg__overlay {
   --title-glint-width: 10vw;
-  --title-glint-max-opacity: 0;
+  --title-glint-progress: 0;
+  --title-glint-level: min(
+    calc(var(--title-glint-progress) * 2),
+    calc((1 - var(--title-glint-progress)) * 2)
+  );
   position: fixed;
   z-index: 1005;
   overflow: hidden;
   pointer-events: none;
-  animation: title-glint-lifetime 3s linear both;
+  animation: title-glint-sweep 3s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .title-glint-easter-egg__overlay::before {
@@ -127,69 +137,67 @@ onBeforeUnmount(() => {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: calc(-1 * var(--title-glint-width));
+  left: calc((100% + var(--title-glint-width)) * var(--title-glint-progress) - var(--title-glint-width));
   width: var(--title-glint-width);
   transform: skewX(20deg);
   background: linear-gradient(90deg,
     transparent 0%,
-    rgb(111 195 255 / 0%) 18%,
-    rgb(164 218 255 / 12%) 36%,
-    rgb(255 255 255 / 30%) 50%,
-    rgb(255 216 236 / 12%) 64%,
-    rgb(255 176 216 / 0%) 82%,
+    rgb(255 255 255 / calc(12% * var(--title-glint-level))) 36%,
+    rgb(255 255 255 / calc(30% * var(--title-glint-level))) 50%,
+    rgb(255 255 255 / calc(12% * var(--title-glint-level))) 64%,
     transparent 100%);
   mix-blend-mode: screen;
-  animation: title-glint-sweep 3s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
-@supports (color: color(rec2100-pq 0.7518 0.7518 0.7518)) {
-  .title-glint-easter-egg__overlay::before {
-    background: linear-gradient(90deg,
-      transparent 0%,
-      color(rec2100-pq 0.55 0.66 0.78 / 0) 18%,
-      color(rec2100-pq 0.69 0.77 0.88 / 0.4) 36%,
-      color(rec2100-pq 0.7518 0.7518 0.7518 / 1) 50%,
-      color(rec2100-pq 0.82 0.72 0.76 / 0.4) 64%,
-      color(rec2100-pq 0.78 0.58 0.68 / 0) 82%,
-      transparent 100%);
+@media (dynamic-range: high) {
+  @supports (color: color(srgb-linear 2 2 2)) {
+    .title-glint-easter-egg__overlay::before {
+      background: linear-gradient(90deg,
+        transparent 0%,
+        color(srgb-linear
+          calc(0.492611 + 4.433497 * var(--title-glint-level) * 0.4)
+          calc(0.492611 + 4.433497 * var(--title-glint-level) * 0.4)
+          calc(0.492611 + 4.433497 * var(--title-glint-level) * 0.4)
+          / calc(0.12 * var(--title-glint-level))) 36%,
+        color(srgb-linear
+          calc(0.492611 + 4.433497 * var(--title-glint-level))
+          calc(0.492611 + 4.433497 * var(--title-glint-level))
+          calc(0.492611 + 4.433497 * var(--title-glint-level))
+          / calc(0.3 * var(--title-glint-level))) 50%,
+        color(srgb-linear
+          calc(0.492611 + 4.433497 * var(--title-glint-level) * 0.4)
+          calc(0.492611 + 4.433497 * var(--title-glint-level) * 0.4)
+          calc(0.492611 + 4.433497 * var(--title-glint-level) * 0.4)
+          / calc(0.12 * var(--title-glint-level))) 64%,
+        transparent 100%);
+    }
+
   }
 
-  @media (dynamic-range: high) {
-    .title-glint-easter-egg__overlay {
-      --title-glint-max-opacity: 0.3;
+  @supports (dynamic-range-limit: no-limit) {
+    .title-glint-easter-egg__overlay::before {
+      dynamic-range-limit: no-limit;
     }
   }
 }
 
 @keyframes title-glint-sweep {
-  0% {
-    left: calc(-1 * var(--title-glint-width));
-  }
-  100% {
-    left: calc(100% + var(--title-glint-width));
-  }
-}
-
-@keyframes title-glint-lifetime {
-  from { opacity: 0; }
-  15%, 75% { opacity: var(--title-glint-max-opacity, 0); }
-  to { opacity: 0; }
+  from { --title-glint-progress: 0; }
+  to { --title-glint-progress: 1; }
 }
 
 @keyframes title-glint-reduced {
-  0%, 100% { opacity: 0; }
-  20%, 80% { opacity: var(--title-glint-max-opacity, 0); }
+  from { --title-glint-progress: 0.5; }
+  to { --title-glint-progress: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .title-glint-easter-egg__overlay::before {
     left: calc(50% - var(--title-glint-width) / 2);
-    animation: none;
   }
 
   .title-glint-easter-egg__overlay {
-    animation-name: title-glint-reduced;
-    animation-duration: 1.5s;
+    animation: title-glint-reduced 1.5s linear both;
   }
 }
 </style>
