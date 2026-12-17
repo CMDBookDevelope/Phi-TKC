@@ -618,41 +618,52 @@ function resetAndGoChoose() {
 <template>
   <div class="render-container" :class="{ 'is-mobile': mobile, 'has-workbench': workbenchEnabled }">
     <!-- MD3 Top Action Bar -->
-    <header class="clear-glass glass md3-top-bar" v-glass v-if="step !== 'choose' && step !== 'render'">
-      <div class="bar-left">
-        <button type="button" class="bar-btn bar-btn-text" v-if="step === 'config' || step === 'options'" :aria-label="t('prev-step')" @click="goBack">
-          <v-icon icon="mdi-arrow-left" size="20" />
-          <span>{{ t('prev-step') }}</span>
-        </button>
+    <div class="render-top-bar-region" :class="{ 'is-active': step === 'config' || step === 'options' }"
+      :inert="step === 'config' || step === 'options' ? undefined : true">
+      <div class="render-bar-clip">
+        <header class="clear-glass glass md3-top-bar" v-glass>
+          <div class="bar-left">
+            <button type="button" class="bar-btn bar-btn-text" :aria-label="t('prev-step')" @click="goBack">
+              <v-icon icon="mdi-arrow-left" size="20" />
+              <span>{{ t('prev-step') }}</span>
+            </button>
+          </div>
+
+          <div class="bar-right" :class="{ 'is-active': step === 'options' }"
+            :inert="step === 'options' ? undefined : true">
+            <button class="bar-btn bar-btn-tonal"
+              :disabled="previewRunning" @click="clickPlay" @contextmenu.prevent="contextPlay"
+              @pointerdown="beginPlayPress" @pointerup="endPlayPress" @pointercancel="cancelPlayPress"
+              @lostpointercapture="cancelPlayPress" @pointermove="movePlayPress"
+              :title="t(mobile ? 'play-fps-hint' : 'play-fps-desktop-hint')" :aria-label="t('play')">
+              <v-icon icon="mdi-gamepad-variant" size="18" />
+              <span>{{ t('play') }}</span>
+            </button>
+            <button class="bar-btn bar-btn-tonal" :disabled="previewRunning" @click="previewChart" :title="t('preview')" :aria-label="t('preview')">
+              <v-icon icon="mdi-eye" size="18" />
+              <span>{{ t('preview') }}</span>
+            </button>
+          </div>
+        </header>
       </div>
+    </div>
 
-      <div class="bar-right">
-        <button class="bar-btn bar-btn-tonal" v-if="step === 'options'"
-          :disabled="previewRunning" @click="clickPlay" @contextmenu.prevent="contextPlay"
-          @pointerdown="beginPlayPress" @pointerup="endPlayPress" @pointercancel="cancelPlayPress"
-          @lostpointercapture="cancelPlayPress" @pointermove="movePlayPress"
-          :title="t(mobile ? 'play-fps-hint' : 'play-fps-desktop-hint')" :aria-label="t('play')">
-          <v-icon icon="mdi-gamepad-variant" size="18" />
-          <span>{{ t('play') }}</span>
-        </button>
-        <button class="bar-btn bar-btn-tonal" v-if="step === 'options'" :disabled="previewRunning" @click="previewChart" :title="t('preview')" :aria-label="t('preview')">
-          <v-icon icon="mdi-eye" size="18" />
-          <span>{{ t('preview') }}</span>
-        </button>
-
+    <div class="render-action-region" :class="{ 'is-active': step === 'config' || step === 'options' }"
+      :inert="step === 'config' || step === 'options' ? undefined : true">
+      <div class="render-bar-clip">
+        <footer class="render-action-bar"
+          :class="{ 'workbench-actions': workbenchEnabled, 'is-docked': workbenchActive }"
+          :inert="workbenchEnabled && !workbenchActive ? true : undefined">
+          <div id="render-preset-controls" class="render-preset-controls"></div>
+          <button type="button" class="bar-btn blur-glass render-forward-action" @click="moveNext">
+            <span>{{ workbenchEnabled || step === 'options' ? t('render') : t('next-step') }}</span>
+            <RenderActionChevron />
+          </button>
+        </footer>
       </div>
-    </header>
-
-    <footer v-show="step === 'config' || step === 'options'" class="render-action-bar"
-      :class="{ 'workbench-actions': workbenchEnabled, 'is-docked': workbenchActive }"
-      :inert="workbenchEnabled && !workbenchActive ? true : undefined">
-      <div id="render-preset-controls" class="render-preset-controls"></div>
-      <button type="button" class="bar-btn blur-glass render-forward-action" @click="moveNext">
-        <span>{{ workbenchEnabled || step === 'options' ? t('render') : t('next-step') }}</span>
-        <RenderActionChevron />
-      </button>
-    </footer>
-    <div v-if="workbenchEnabled && step === 'config'" class="workbench-next">
+    </div>
+    <div v-if="workbenchEnabled" class="workbench-next" :class="{ 'is-active': step === 'config' }"
+      :inert="step === 'config' ? undefined : true">
       <button type="button" class="bar-btn blur-glass render-forward-action" @click="moveNext">
         <span>{{ t('next-step') }}</span>
         <RenderActionChevron />
@@ -878,6 +889,8 @@ function resetAndGoChoose() {
 
 <style scoped>
 .render-container {
+  --render-step-duration: 500ms;
+  --render-step-ease: cubic-bezier(0.65, 0, 0.35, 1);
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -889,6 +902,32 @@ function resetAndGoChoose() {
 }
 
 /* ===== MD3 Top Action Bar ===== */
+/* Keep the sliding viewport continuous while its action bars enter or leave. */
+.render-top-bar-region,
+.render-action-region {
+  display: grid;
+  grid-template-rows: 0fr;
+  flex-shrink: 0;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    grid-template-rows var(--render-step-duration) var(--render-step-ease),
+    opacity var(--render-step-duration) var(--render-step-ease),
+    visibility 0s linear var(--render-step-duration);
+}
+.render-top-bar-region { order: 0; z-index: 10; }
+.render-action-region { order: 2; z-index: 12; }
+.render-top-bar-region.is-active,
+.render-action-region.is-active {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+.render-bar-clip { min-height: 0; overflow: hidden; }
+/* Preset drawers extend above the compact footer. */
+.render-action-region > .render-bar-clip { overflow: visible; }
+
 .md3-top-bar {
   display: flex;
   align-items: center;
@@ -907,6 +946,20 @@ function resetAndGoChoose() {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.bar-right {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--render-step-duration) var(--render-step-ease),
+    visibility 0s linear var(--render-step-duration);
+}
+.bar-right.is-active {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition-delay: 0s;
 }
 
 /* MD3 Button variants */
@@ -969,11 +1022,13 @@ function resetAndGoChoose() {
   isolation: isolate;
   padding: 24px;
   opacity: 0;
+  visibility: hidden;
   transform: translateX(100%);
   pointer-events: none;
   transition:
-    opacity 0.5s cubic-bezier(0.65, 0, 0.35, 1),
-    transform 0.5s cubic-bezier(0.65, 0, 0.35, 1);
+    opacity var(--render-step-duration) var(--render-step-ease),
+    transform var(--render-step-duration) var(--render-step-ease),
+    visibility 0s linear var(--render-step-duration);
   overflow-y: auto;
   overscroll-behavior: none;
 }
@@ -985,8 +1040,10 @@ function resetAndGoChoose() {
 .step-panel.is-before { transform: translateX(-100%); }
 .step-panel.is-active {
   opacity: 1;
+  visibility: visible;
   transform: translateX(0);
   pointer-events: auto;
+  transition-delay: 0s;
 }
 
 /* ===== Bookshelf (Step 1) ===== */
@@ -1318,9 +1375,11 @@ function resetAndGoChoose() {
     left var(--workbench-duration) var(--workbench-ease),
     right var(--workbench-duration) var(--workbench-ease),
     bottom var(--workbench-duration) var(--workbench-ease),
-    opacity var(--workbench-duration) var(--workbench-ease),
-    transform var(--workbench-duration) var(--workbench-ease);
+    opacity var(--render-step-duration) var(--render-step-ease),
+    transform var(--render-step-duration) var(--render-step-ease),
+    visibility 0s linear var(--render-step-duration);
 }
+.render-container.has-workbench .chart-config-panel.is-active { transition-delay: 0s; }
 
 .render-container.has-workbench .chart-config-panel.is-rail {
   left: calc(100% - var(--chart-rail-width) - var(--workbench-gutter));
@@ -1440,6 +1499,22 @@ function resetAndGoChoose() {
   bottom: var(--workbench-gutter);
   z-index: 12;
 }
+.has-workbench .render-action-region,
+.has-workbench .render-action-region > .render-bar-clip { display: contents; }
+.workbench-next {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity var(--render-step-duration) var(--render-step-ease),
+    visibility 0s linear var(--render-step-duration);
+}
+.workbench-next.is-active {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition-delay: 0s;
+}
 .render-container.has-workbench .workbench-actions {
   flex-direction: column;
   gap: 12px;
@@ -1469,6 +1544,10 @@ function resetAndGoChoose() {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .render-top-bar-region,
+  .render-action-region,
+  .bar-right,
+  .workbench-next,
   .step-panel,
   .render-container.has-workbench .chart-config-panel,
   .has-workbench .config-card-wrapper,
