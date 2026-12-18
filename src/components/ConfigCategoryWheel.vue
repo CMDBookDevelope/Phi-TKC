@@ -21,9 +21,16 @@ const hovered = ref(false);
 const keyboardFocus = ref(false);
 const pinned = ref(false);
 const dismissed = ref(false);
-let touchPointer: { id: number; x: number; y: number; centerX: number; centerY: number; startIndex: number; index: number; dragged: boolean; opened: boolean } | undefined;
-let suppressTouchClick = false;
-const expanded = computed(() => props.enabled && !dismissed.value && (hovered.value || keyboardFocus.value || pinned.value));
+const pressing = ref(false);
+const holdDelay = 350;
+let gesture: {
+  id: number; x: number; y: number; centerX: number; centerY: number;
+  angle: number; rotation: number; step: number;
+  dragged: boolean; held: boolean; tapToOpen: boolean;
+} | undefined;
+let holdTimer: ReturnType<typeof setTimeout> | undefined;
+let consumedClick: { pointer: number; until: number } | undefined;
+const expanded = computed(() => props.enabled && !dismissed.value && (hovered.value || keyboardFocus.value || pinned.value || pressing.value));
 watch(expanded, (value) => emit('expanded', value));
 watch(() => props.enabled, (enabled) => {
   if (enabled) return;
@@ -31,8 +38,7 @@ watch(() => props.enabled, (enabled) => {
   keyboardFocus.value = false;
   pinned.value = false;
   dismissed.value = false;
-  touchPointer = undefined;
-  suppressTouchClick = false;
+  clearGesture();
 });
 
 const selectedIndex = computed(() => props.categories.findIndex(({ key }) => key === props.current));
@@ -60,7 +66,7 @@ const entries = computed(() => {
 });
 
 function onPointerEnter(event: PointerEvent) {
-  if (event.pointerType === 'touch') return;
+  if (event.pointerType !== 'mouse' || gesture || (consumedClick && performance.now() < consumedClick.until)) return;
   dismissed.value = false;
   hovered.value = true;
 }
@@ -81,7 +87,9 @@ function close() {
 }
 
 function onOutsidePointer(event: PointerEvent) {
+  if (!gesture) consumedClick = undefined;
   if (!wheel.value?.contains(event.target as Node) && expanded.value) {
+    if (gesture) finishPress(gesture.id, false);
     keyboardFocus.value = false;
     close();
   }
@@ -96,62 +104,98 @@ function toggleExpanded() {
 }
 
 function onPointerDown(event: PointerEvent) {
-  if (event.pointerType !== 'touch' || !props.enabled || touchPointer) return;
+  if (!event.isPrimary || event.button !== 0 || !props.enabled || gesture) return;
   const bounds = arc.value?.getBoundingClientRect();
-  if (!bounds) return;
-  suppressTouchClick = false;
-  const opened = !expanded.value;
-  dismissed.value = false;
-  pinned.value = true;
-  touchPointer = {
+  if (!bounds?.width) return;
+  const centerX = bounds.left + bounds.width / 2;
+  const centerY = bounds.top + bounds.height / 2;
+  gesture = {
     id: event.pointerId,
     x: event.clientX,
     y: event.clientY,
-    centerX: bounds.left + bounds.width / 2,
-    centerY: bounds.top + bounds.height / 2,
-    startIndex: Math.max(0, selectedIndex.value),
-    index: Math.max(0, selectedIndex.value),
-    dragged: false,
-    opened,
+    centerX, centerY,
+    angle: Math.atan2(event.clientY - centerY, event.clientX - centerX),
+    rotation: 0, step: 0,
+    dragged: false, held: false,
+    tapToOpen: event.pointerType !== 'mouse' && !expanded.value,
   };
+  if (gesture.tapToOpen) openForPress();
+  holdTimer = setTimeout(() => {
+    if (!gesture) return;
+    gesture.held = true;
+    openForPress();
+  }, holdDelay);
+}
+
+function openForPress() {
+  dismissed.value = false;
+  pressing.value = true;
 }
 
 function onPointerMove(event: PointerEvent) {
-  const gesture = touchPointer;
   const element = wheel.value;
   if (!gesture || gesture.id !== event.pointerId || !element) return;
+  if (event.pointerType !== 'touch' && event.buttons === 0) {
+    finishPress(gesture.id, false);
+    return;
+  }
   const dx = event.clientX - gesture.x;
   const dy = event.clientY - gesture.y;
   if (!gesture.dragged && Math.hypot(dx, dy) < 9) return;
   if (!gesture.dragged) {
     gesture.dragged = true;
-    if (event.isTrusted) element.setPointerCapture(event.pointerId);
+    openForPress();
+    try { element.setPointerCapture(event.pointerId); } catch { /* Window handlers also track uncaptured pointers. */ }
   }
   event.preventDefault();
 
-  const startAngle = Math.atan2(gesture.y - gesture.centerY, gesture.x - gesture.centerX);
-  const angle = Math.atan2(event.clientY - gesture.centerY, event.clientX - gesture.centerX) - startAngle;
-  const degrees = Math.atan2(Math.sin(angle), Math.cos(angle)) * 180 / Math.PI;
-  const before = Math.floor((props.categories.length - 1) / 2);
-  const after = props.categories.length - before - 1;
-  const offset = Math.max(-before, Math.min(after, Math.round(degrees / 10)));
-  const index = cyclicIndex(gesture.startIndex + offset, props.categories.length);
-  if (index === gesture.index) return;
-  gesture.index = index;
-  const category = props.categories[index];
-  if (category) emit('select', category.key);
+  const angle = Math.atan2(event.clientY - gesture.centerY, event.clientX - gesture.centerX);
+  const delta = angle - gesture.angle;
+  gesture.angle = angle;
+  // A wheel-down advances the selection (items travel up). Dragging those
+  // items up should advance it too, so the angle has the opposite sign.
+  gesture.rotation -= Math.atan2(Math.sin(delta), Math.cos(delta));
+  const step = Math.round(gesture.rotation / (Math.PI / 18));
+  const offset = step - gesture.step;
+  gesture.step = step;
+  if (offset) selectOffset(offset);
 }
 
-function onPointerUp(event: PointerEvent) {
-  if (!touchPointer || touchPointer.id !== event.pointerId) return;
-  suppressTouchClick = event.type === 'pointerup' && (touchPointer.dragged || touchPointer.opened);
-  touchPointer = undefined;
+function clearGesture() {
+  const pointer = gesture?.id;
+  gesture = undefined;
+  clearTimeout(holdTimer);
+  holdTimer = undefined;
+  pressing.value = false;
+  if (pointer !== undefined && wheel.value?.hasPointerCapture(pointer)) wheel.value.releasePointerCapture(pointer);
+}
+
+function finishPress(pointer: number, released: boolean) {
+  if (!gesture || gesture.id !== pointer) return;
+  const { dragged, held, tapToOpen } = gesture;
+  if (dragged || held || tapToOpen) consumedClick = { pointer, until: performance.now() + 450 };
+  if (released && tapToOpen && !dragged && !held) pinned.value = true;
+  else if (!released || dragged || held) close();
+  clearGesture();
+}
+
+function onPointerEnd(event: PointerEvent) {
+  finishPress(event.pointerId, event.type === 'pointerup');
+}
+
+function onLostPointerCapture(event: PointerEvent) {
+  // Ignore an option's implicit touch capture transferring to the wheel.
+  if (event.target === wheel.value) finishPress(event.pointerId, false);
+}
+
+function onWindowBlur() {
+  if (gesture) finishPress(gesture.id, false);
+  hovered.value = false;
 }
 
 function onClickCapture(event: MouseEvent) {
-  if (!suppressTouchClick) return;
-  suppressTouchClick = false;
-  if (!event.detail) return;
+  if (!consumedClick || !event.detail || performance.now() > consumedClick.until) return;
+  if ('pointerId' in event && typeof event.pointerId === 'number' && event.pointerId > 0 && event.pointerId !== consumedClick.pointer) return;
   event.preventDefault();
   event.stopPropagation();
 }
@@ -169,6 +213,7 @@ function onKeydown(event: KeyboardEvent) {
     event.preventDefault();
     event.stopPropagation();
     toggle.value?.focus({ preventScroll: true });
+    if (gesture) finishPress(gesture.id, false);
     close();
     return;
   }
@@ -203,8 +248,13 @@ function onWheel(event: WheelEvent) {
   lastWheelTime = event.timeStamp;
   wheelDelta += delta;
   if (Math.abs(wheelDelta) < 72) return;
-  const index = cyclicIndex(selectedIndex.value + Math.sign(wheelDelta), props.categories.length);
+  const offset = Math.sign(wheelDelta);
   wheelDelta = 0;
+  selectOffset(offset);
+}
+
+function selectOffset(offset: number) {
+  const index = cyclicIndex(Math.max(0, selectedIndex.value) + offset, props.categories.length);
   const category = props.categories[index];
   if (category) emit('select', category.key);
 }
@@ -225,6 +275,11 @@ function observeCurrentLabel() {
 watch(selectedIndex, observeCurrentLabel, { flush: 'post' });
 onMounted(() => {
   document.addEventListener('pointerdown', onOutsidePointer, true);
+  window.addEventListener('pointermove', onPointerMove, { capture: true, passive: false });
+  window.addEventListener('pointerup', onPointerEnd, true);
+  window.addEventListener('pointercancel', onPointerEnd, true);
+  window.addEventListener('click', onClickCapture, true);
+  window.addEventListener('blur', onWindowBlur);
   labelObserver = new ResizeObserver(([entry]) => {
     const width = (entry.target as HTMLElement).getBoundingClientRect().width;
     if (width > 0) wheel.value?.style.setProperty('--wheel-focus-label-width', `${width}px`);
@@ -232,17 +287,25 @@ onMounted(() => {
   observeCurrentLabel();
 });
 onUnmounted(() => {
+  const wasExpanded = expanded.value;
+  clearGesture();
   labelObserver?.disconnect();
   document.removeEventListener('pointerdown', onOutsidePointer, true);
-  if (expanded.value) emit('expanded', false);
+  window.removeEventListener('pointermove', onPointerMove, true);
+  window.removeEventListener('pointerup', onPointerEnd, true);
+  window.removeEventListener('pointercancel', onPointerEnd, true);
+  window.removeEventListener('click', onClickCapture, true);
+  window.removeEventListener('blur', onWindowBlur);
+  if (wasExpanded) emit('expanded', false);
 });
 </script>
 
 <template>
   <nav ref="wheel" class="category-wheel" :class="{ 'is-expanded': expanded, 'is-ipad': ipad }" :aria-label="label"
     @pointerenter="onPointerEnter" @pointerleave="hovered = false"
-    @pointerdown="onPointerDown" @pointermove="onPointerMove" @pointerup="onPointerUp" @pointercancel="onPointerUp"
-    @click.capture="onClickCapture" @focusin="onFocusIn" @focusout="onFocusOut" @keydown="onKeydown" @wheel="onWheel">
+    @pointerdown="onPointerDown" @lostpointercapture="onLostPointerCapture"
+    @contextmenu="gesture && $event.preventDefault()"
+    @focusin="onFocusIn" @focusout="onFocusOut" @keydown="onKeydown" @wheel="onWheel">
     <div class="category-wheel__blur" aria-hidden="true" />
     <div ref="arc" class="category-wheel__arc blur-glass" aria-hidden="true" />
     <button ref="toggle" type="button" class="category-wheel__toggle"

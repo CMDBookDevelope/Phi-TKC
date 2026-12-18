@@ -203,10 +203,11 @@ watch([mainColor, bgColor, subColor], applyThemeColors, { immediate: true });
       density="compact"
       flat
     >
-      <v-app-bar-title class="tk-appbar-title"><TitleGlintEasterEgg class="appbar-title-glint">Phi-TKC</TitleGlintEasterEgg></v-app-bar-title>
+      <v-app-bar-title class="tk-appbar-title">Phi-TKC</v-app-bar-title>
       <Transition name="render-steps-presence">
         <RenderSteps v-if="route.name === 'render' && renderStepIndex !== null" :step="renderStepIndex" class="appbar-render-steps" />
       </Transition>
+      <TitleGlintEasterEgg />
     </v-app-bar>
 
     <v-navigation-drawer
@@ -422,12 +423,14 @@ watch([mainColor, bgColor, subColor], applyThemeColors, { immediate: true });
   border-radius: 0 0 16px 16px !important;
   border: 0 !important;
   box-shadow: inset 0 -1px 0 rgba(var(--main-color-rgb), 0.12) !important;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: none;
 }
 .tk-appbar :deep(.v-toolbar__content) {
   padding-top: var(--mobile-top-inset);
 }
-.appbar-title-glint { width: 100%; }
-
 /* Bottom navigation: thumb-reachable primary destinations on phones. */
 .tk-bottomnav {
   border: 0 !important;

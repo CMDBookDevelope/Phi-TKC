@@ -751,7 +751,9 @@ function resetAndGoChoose() {
                     <v-text-field v-model="chartInfo.composer" :label="t('composer')" variant="outlined" density="compact" hide-details />
                   </div>
                 </div>
-                <div v-if="step === 'config'" class="config-section">
+                <!-- Keep these fields in the card while it slides out. The
+                     rail alone hides them because Options has its own copy. -->
+                <div v-show="!workbenchActive" class="config-section">
                   <div class="field-group">
                     <span class="field-label" id="render-dim-label">{{ t('dim') }} — {{ Math.round(chartInfo.backgroundDim * 100) }}%</span>
                     <v-slider class="slider" aria-labelledby="render-dim-label" color="primary" :min="0" :max="100"
@@ -891,8 +893,11 @@ function resetAndGoChoose() {
 .render-container {
   --render-step-duration: 500ms;
   --render-step-ease: cubic-bezier(0.65, 0, 0.35, 1);
+  --render-top-bar-height: 56px;
+  --render-action-height: 80px;
   display: flex;
   flex-direction: column;
+  position: relative;
   height: 100%;
   min-height: 0;
   overflow: hidden;
@@ -902,37 +907,33 @@ function resetAndGoChoose() {
 }
 
 /* ===== MD3 Top Action Bar ===== */
-/* Keep the sliding viewport continuous while its action bars enter or leave. */
+/* Reserve each step's space independently of the action bars' animations.
+   Animating their layout height used to drag the entire sliding form with it. */
 .render-top-bar-region,
 .render-action-region {
-  display: grid;
-  grid-template-rows: 0fr;
-  flex-shrink: 0;
-  opacity: 0;
+  position: absolute;
+  inset-inline: 0;
   visibility: hidden;
+  pointer-events: none;
   transition:
-    grid-template-rows var(--render-step-duration) var(--render-step-ease),
-    opacity var(--render-step-duration) var(--render-step-ease),
+    transform var(--render-step-duration) var(--render-step-ease),
     visibility 0s linear var(--render-step-duration);
 }
-.render-top-bar-region { order: 0; z-index: 10; }
-.render-action-region { order: 2; z-index: 12; }
+.render-top-bar-region { top: 0; z-index: 10; transform: translateY(-100%); }
+.render-action-region { bottom: 0; z-index: 12; transform: translateY(100%); }
 .render-top-bar-region.is-active,
 .render-action-region.is-active {
-  grid-template-rows: 1fr;
-  opacity: 1;
+  transform: none;
   visibility: visible;
+  pointer-events: auto;
   transition-delay: 0s;
 }
-.render-bar-clip { min-height: 0; overflow: hidden; }
-/* Preset drawers extend above the compact footer. */
-.render-action-region > .render-bar-clip { overflow: visible; }
 
 .md3-top-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 56px;
+  height: var(--render-top-bar-height);
   padding: 0 20px;
   border-bottom-left-radius: 16px;
   border-bottom-right-radius: 16px;
@@ -1010,6 +1011,9 @@ function resetAndGoChoose() {
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  /* Focus or scrollIntoView must not scroll the entire stage horizontally
+     when a field on the entering (partially clipped) panel is focused. */
+  overflow: clip;
   position: relative;
   order: 1;
 }
@@ -1036,6 +1040,18 @@ function resetAndGoChoose() {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+.chart-config-panel,
+.options-panel {
+  top: var(--render-top-bar-height);
+  bottom: var(--render-action-height);
+}
+/* Keep the backdrop root constant while the glass card slides in and out. */
+.chart-config-panel {
+  opacity: 1;
+  transition:
+    transform var(--render-step-duration) var(--render-step-ease),
+    visibility 0s linear var(--render-step-duration);
 }
 .step-panel.is-before { transform: translateX(-100%); }
 .step-panel.is-active {
@@ -1322,7 +1338,7 @@ function resetAndGoChoose() {
   font-size: 14px;
 }
 
-/* Footer is a fixed-height sibling of the scrolling content. */
+/* The compact footer overlays the space reserved by the config and options panels. */
 .render-action-bar {
   order: 2;
   flex-shrink: 0;
@@ -1331,6 +1347,7 @@ function resetAndGoChoose() {
   justify-content: space-between;
   gap: 16px;
   padding: 12px 24px 16px;
+  height: var(--render-action-height);
   position: relative;
   z-index: 12;
 }
@@ -1351,6 +1368,7 @@ function resetAndGoChoose() {
   outline: 2px solid var(--main-color);
   outline-offset: 3px;
 }
+.render-container.is-mobile { --render-action-height: 74px; }
 .render-container.is-mobile .step-panel { padding: 12px; }
 .render-container.is-mobile .render-action-bar { padding: 10px 12px 12px; }
 
@@ -1366,16 +1384,15 @@ function resetAndGoChoose() {
 }
 
 .render-container.has-workbench .chart-config-panel {
-  /* Interpolate both insets to slide the same form horizontally without
-     scaling or replacing its fields. */
-  inset: var(--workbench-gutter) calc((100% - var(--chart-rail-width)) / 2)
+  /* Only config-to-options changes these insets, moving the same form into
+     the rail; choose-to-config changes only the panel's horizontal transform. */
+  inset: calc(var(--render-top-bar-height) + var(--workbench-gutter)) var(--workbench-gutter)
     calc(52px + 2 * var(--workbench-gutter));
   padding: 3px;
   transition:
     left var(--workbench-duration) var(--workbench-ease),
     right var(--workbench-duration) var(--workbench-ease),
     bottom var(--workbench-duration) var(--workbench-ease),
-    opacity var(--render-step-duration) var(--render-step-ease),
     transform var(--render-step-duration) var(--render-step-ease),
     visibility 0s linear var(--render-step-duration);
 }
@@ -1394,10 +1411,6 @@ function resetAndGoChoose() {
 .has-workbench .config-grid,
 .has-workbench .config-section { gap: 10px; }
 .has-workbench .config-grid { grid-template-columns: minmax(0, 1fr); }
-.render-container.has-workbench .chart-config-panel:not(.is-rail) {
-  inset: var(--workbench-gutter);
-  bottom: calc(52px + 2 * var(--workbench-gutter));
-}
 .chart-config-panel:not(.is-rail) .config-card {
   width: min(100%, 1080px);
   margin-inline: auto;
@@ -1485,7 +1498,7 @@ function resetAndGoChoose() {
 
 .render-container.has-workbench .workbench-options {
   /* ConfigView controls its own delayed entrance. Keep its frame stable. */
-  inset: var(--workbench-gutter) calc(var(--chart-rail-width) + var(--workbench-gutter))
+  inset: calc(var(--render-top-bar-height) + var(--workbench-gutter)) calc(var(--chart-rail-width) + var(--workbench-gutter))
     var(--workbench-gutter) 0;
   padding: 0;
   transition: none;
@@ -1519,6 +1532,7 @@ function resetAndGoChoose() {
   flex-direction: column;
   gap: 12px;
   padding: 0;
+  height: auto;
   opacity: 0;
   pointer-events: none;
   transform: translateX(calc(100% + var(--workbench-gutter)));
@@ -1558,6 +1572,7 @@ function resetAndGoChoose() {
 
 /* ===== Responsive ===== */
 @media (max-width: 768px) {
+  .render-container { --render-top-bar-height: 48px; }
   .config-grid {
     grid-template-columns: 1fr;
   }
@@ -1566,7 +1581,6 @@ function resetAndGoChoose() {
   }
   .md3-top-bar {
     padding: 0 12px;
-    height: 48px;
   }
   .bar-btn span {
     display: none;

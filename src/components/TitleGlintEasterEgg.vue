@@ -1,13 +1,11 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, useAttrs } from 'vue';
+import { onBeforeUnmount, onMounted, ref } from 'vue';
 
-defineOptions({ inheritAttrs: false });
-
-const attrs = useAttrs();
+const anchor = ref<HTMLElement>();
 const overlay = ref<HTMLElement>();
+let appBar: HTMLElement | undefined;
 let holdTimer: ReturnType<typeof setTimeout> | undefined;
 let activePointer: number | undefined;
-let activeBar: HTMLElement | undefined;
 let frame = 0;
 
 function stopGlint() {
@@ -27,15 +25,15 @@ function playGlint(bar: HTMLElement) {
     const elapsed = Math.min(1, (now - start) / duration);
     if (elapsed === 1 || !bar.isConnected) return stopGlint();
     const bounds = bar.getBoundingClientRect();
-    const width = window.innerWidth * 0.1;
+    const width = window.innerWidth / 8;
     const progress = 1 - (1 - elapsed) ** 3;
     const left = reduced ? (bounds.width - width) / 2 : (bounds.width + width) * progress - width;
     const level = reduced ? 1 - elapsed : Math.min(1, elapsed * 6, (1 - elapsed) * 6);
     // Use ordinary computed CSS values so older WebViews do not have to
     // interpolate registered custom properties to display the animation.
     element.style.cssText = `top:${bounds.top}px;left:${bounds.left}px;width:${bounds.width}px;height:${bounds.height}px;`
-      + `--title-glint-x:${left}px;--title-glint-alpha:${0.3 * level};--title-glint-shoulder:${0.12 * level};`
-      + `--title-glint-peak:${(100 + 900 * level) / 203};--title-glint-mid:${(100 + 360 * level) / 203};`;
+      + `--title-glint-x:${left}px;--title-glint-alpha:${0.65 * level};--title-glint-shoulder:${0.3 * level};`
+      + `--title-glint-peak:${(100 + 1700 * level) / 203};--title-glint-mid:${(100 + 720 * level) / 203};`;
     element.hidden = false;
     frame = requestAnimationFrame(tick);
   };
@@ -46,16 +44,12 @@ function cancelHold() {
   clearTimeout(holdTimer);
   holdTimer = undefined;
   activePointer = undefined;
-  activeBar = undefined;
 }
 
 function startHold(event: PointerEvent) {
-  if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0) || activePointer !== undefined) return;
-
-  const bar = (event.currentTarget as HTMLElement).closest<HTMLElement>('.tk-appbar');
-  if (!bar) return;
+  const bar = appBar;
+  if (!bar || !event.isPrimary || event.button !== 0 || activePointer !== undefined) return;
   activePointer = event.pointerId;
-  activeBar = bar;
   holdTimer = setTimeout(() => {
     holdTimer = undefined;
     playGlint(bar);
@@ -67,16 +61,22 @@ function endHold(event: PointerEvent) {
 }
 
 function moveHold(event: PointerEvent) {
-  if (event.pointerId !== activePointer) return;
+  if (holdTimer === undefined || event.pointerId !== activePointer) return;
 
-  // Keep the hold active across the title slot, but cancel when the pointer
-  // leaves the app bar. Touch pointers may retain implicit capture after that.
-  const bounds = activeBar?.getBoundingClientRect();
+  const bounds = appBar?.getBoundingClientRect();
   if (!bounds) return cancelHold();
   if (
+    (event.pointerType === 'mouse' && event.buttons !== 1) ||
     event.clientX < bounds.left || event.clientX > bounds.right ||
     event.clientY < bounds.top || event.clientY > bounds.bottom
   ) cancelHold();
+}
+
+function handleContextMenu(event: MouseEvent) {
+  if (activePointer !== undefined && event.target instanceof Element &&
+    !event.target.closest('a, button, input, select, textarea, [role="button"], [contenteditable]')) {
+    event.preventDefault();
+  }
 }
 
 function handleVisibilityChange() {
@@ -87,9 +87,13 @@ function handleVisibilityChange() {
 }
 
 onMounted(() => {
-  window.addEventListener('pointerup', endHold);
-  window.addEventListener('pointercancel', endHold);
-  window.addEventListener('pointermove', moveHold);
+  appBar = anchor.value?.closest<HTMLElement>('.tk-appbar') ?? undefined;
+  appBar?.addEventListener('pointerdown', startHold, { capture: true, passive: true });
+  appBar?.addEventListener('pointerleave', endHold);
+  appBar?.addEventListener('contextmenu', handleContextMenu);
+  window.addEventListener('pointerup', endHold, true);
+  window.addEventListener('pointercancel', endHold, true);
+  window.addEventListener('pointermove', moveHold, { capture: true, passive: true });
   window.addEventListener('blur', cancelHold);
   document.addEventListener('visibilitychange', handleVisibilityChange);
 });
@@ -97,41 +101,25 @@ onMounted(() => {
 onBeforeUnmount(() => {
   cancelHold();
   stopGlint();
-  window.removeEventListener('pointerup', endHold);
-  window.removeEventListener('pointercancel', endHold);
-  window.removeEventListener('pointermove', moveHold);
+  appBar?.removeEventListener('pointerdown', startHold, true);
+  appBar?.removeEventListener('pointerleave', endHold);
+  appBar?.removeEventListener('contextmenu', handleContextMenu);
+  window.removeEventListener('pointerup', endHold, true);
+  window.removeEventListener('pointercancel', endHold, true);
+  window.removeEventListener('pointermove', moveHold, true);
   window.removeEventListener('blur', cancelHold);
   document.removeEventListener('visibilitychange', handleVisibilityChange);
 });
 </script>
 
 <template>
-  <span
-    v-bind="attrs"
-    class="title-glint-easter-egg"
-    @pointerdown="startHold"
-    @pointerup="endHold"
-    @pointercancel="endHold"
-    @contextmenu.prevent
-    @selectstart.prevent>
-    <slot />
-  </span>
+  <span ref="anchor" hidden />
   <Teleport to="body">
     <span ref="overlay" class="title-glint-easter-egg__overlay" aria-hidden="true" hidden />
   </Teleport>
 </template>
 
 <style scoped>
-.title-glint-easter-egg {
-  display: inline-flex;
-  align-items: center;
-  vertical-align: middle;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
-  touch-action: none;
-}
-
 .title-glint-easter-egg__overlay {
   position: fixed;
   z-index: 1005;
@@ -146,7 +134,7 @@ onBeforeUnmount(() => {
   top: 0;
   bottom: 0;
   left: var(--title-glint-x);
-  width: 10vw;
+  width: 12.5vw;
   transform: skewX(20deg);
   background: linear-gradient(90deg,
     transparent 0%,
