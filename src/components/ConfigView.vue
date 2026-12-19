@@ -129,7 +129,8 @@ en:
   aggressive: Aggressive Optimization
   aggressive-tips: May cause notes to disappear
   disable-particle: No Particles
-  disable-effect: No Effects
+  chart-effects: Chart shaders
+  chart-effects-tips: 'Apply extra.json shaders and optional FXAA. Block areas have a separate switch.'
   volume-music: Music Volume
   volume-sfx: SFX Volume
   audio-format: Audio Format
@@ -337,7 +338,8 @@ zh-CN:
   aggressive: 激进优化
   aggressive-tips: 可能导致音符消失
   disable-particle: 禁用粒子
-  disable-effect: 禁用特效
+  chart-effects: 谱面着色器
+  chart-effects-tips: '应用 extra.json 中的着色器及已选的 FXAA。噪域可单独开关。'
   volume-music: 音乐音量
   volume-sfx: 音效音量
   audio-format: 音频格式
@@ -764,7 +766,7 @@ const noteScale = ref(1);
 const doubleHint = ref(true);
 const aggressive = ref(false);
 const disableParticle = ref(false);
-const disableEffect = ref(false);
+const chartEffects = ref(true);
 const render = ref<string[]>([]);
 const DEFAULT_RENDER_LIST = ['Judge Line', 'Score', 'Combo', 'Level', 'Name', 'Progress', 'Percent', 'Time', 'Pause', 'Block Area'];
 const renderList = ref(t('render-list').split(',').length === 10 ? t('render-list').split(',') : DEFAULT_RENDER_LIST);
@@ -1076,7 +1078,7 @@ async function buildConfig(): Promise<RenderConfig | null> {
     aggressive: aggressive.value,
     challengeColor: STD_CHALLENGE_COLORS[challengeIndex >= 0 ? challengeIndex : 4],
     challengeRank: parseInt(challengeRank.value, 10),
-    disableEffect: disableEffect.value,
+    disableEffect: !chartEffects.value,
     doubleHint: doubleHint.value,
     fxaa: fxaa.value,
     noteScale: noteScale.value,
@@ -1153,7 +1155,7 @@ function applyConfig(c: RenderConfig) {
   const challengeIndex = STD_CHALLENGE_COLORS.indexOf(c.challengeColor);
   challengeColor.value = t('challenge-colors').split(',')[challengeIndex >= 0 ? challengeIndex : 4];
   challengeRank.value = String(c.challengeRank);
-  disableEffect.value = c.disableEffect;
+  chartEffects.value = !c.disableEffect;
   doubleHint.value = c.doubleHint;
   fxaa.value = c.fxaa;
   noteScale.value = c.noteScale;
@@ -1367,7 +1369,7 @@ async function replacePreset() {
               <div class="card-label">{{ t('section.performance') }}</div>
               <div class="switch-grid">
                 <TipSwitch v-model="hwAccel" :disabled="Boolean(encoderStatus) || !supportedEncoders.includes('cpu') || supportedEncoders.length < 2" :label="t('hw-accel')" :tooltip="t('hw-accel-tips')" density="compact" color="primary" />
-                <TipSwitch v-model="fxaa" :label="t('fxaa')" :tooltip="t('fxaa-tips')" density="compact" color="primary" />
+                <TipSwitch v-model="fxaa" :disabled="!chartEffects" :label="t('fxaa')" :tooltip="t('fxaa-tips')" density="compact" color="primary" />
                 <TipSwitch v-model="ffmpegThread" :label="t('ffmpeg-thread')" density="compact" color="primary" />
               </div>
             </div>
@@ -1499,7 +1501,7 @@ async function replacePreset() {
                 <TipSwitch v-model="doubleHint" :label="t('double-hint')" density="compact" color="primary" />
                 <TipSwitch v-model="aggressive" :label="t('aggressive')" :tooltip="t('aggressive-tips')" density="compact" color="primary" />
                 <TipSwitch v-model="disableParticle" :label="t('disable-particle')" density="compact" color="primary" />
-                <TipSwitch v-model="disableEffect" :label="t('disable-effect')" density="compact" color="primary" />
+                <TipSwitch v-model="chartEffects" :label="t('chart-effects')" :tooltip="t('chart-effects-tips')" :title="t('chart-effects-tips')" density="compact" color="primary" />
                 <TipSwitch v-model="appearance.hitEffectEnabled" :label="t('hit-effect-enabled')" density="compact" color="primary" />
               </div>
             </div>
