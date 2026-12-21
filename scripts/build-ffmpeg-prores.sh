@@ -16,7 +16,7 @@ configure_args=(
   --disable-autodetect --disable-gpl --disable-nonfree --disable-version3
   --disable-doc --disable-debug --disable-ffplay --disable-ffprobe
   --disable-shared --enable-static --enable-ffmpeg --enable-vulkan --enable-libzimg
-  --extra-version=Phi-TKC-ProRes --pkg-config-flags=--static
+  --extra-version=Phi-TKC-ProRes --extra-cflags=-DVK_ENABLE_BETA_EXTENSIONS --pkg-config-flags=--static
 )
 make_target=ffmpeg
 case "$(uname -s)" in
