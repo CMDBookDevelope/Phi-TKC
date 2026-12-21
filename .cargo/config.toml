@@ -27,6 +27,13 @@ rustflags = [
   "-Clink-arg=-lbz2",
 ]
 
+# Android 15+ devices with 16 KB memory pages require 16 KB ELF LOAD alignment.
+[target.aarch64-linux-android]
+rustflags = ["-Clink-arg=-Wl,-z,max-page-size=16384"]
+
+[target.x86_64-linux-android]
+rustflags = ["-Clink-arg=-Wl,-z,max-page-size=16384"]
+
 [target.aarch64-apple-ios]
 rustflags = [
   "-Clink-arg=-framework",

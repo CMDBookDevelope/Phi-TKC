@@ -8,7 +8,7 @@ use std::{
     ptr::null_mut,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, OnceLock,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -40,29 +40,61 @@ type Frame = unsafe extern "C" fn(*mut c_void, *const u8) -> i32;
 type Audio = unsafe extern "C" fn(*mut c_void, *const u8, i32) -> i32;
 type Finish = unsafe extern "C" fn(*mut c_void) -> i32;
 
-struct Library(*mut c_void);
-
-impl Library {
-    fn symbol<T: Copy>(&self, name: &'static [u8]) -> Result<T> {
-        let pointer = unsafe { libc::dlsym(self.0, name.as_ptr().cast()) };
-        ensure!(
-            !pointer.is_null(),
-            "missing Android ProRes entry point {}",
-            String::from_utf8_lossy(name)
-        );
-        // Every use supplies the C signature for the named exported function.
-        Ok(unsafe { std::mem::transmute_copy(&pointer) })
-    }
+#[derive(Clone, Copy)]
+struct ProresApi {
+    open: Open,
+    close: Close,
+    frame: Frame,
+    audio: Audio,
+    finish: Finish,
 }
 
-impl Drop for Library {
-    fn drop(&mut self) {
-        unsafe { libc::dlclose(self.0) };
-    }
+// Keep `libphitkc_prores.so` loaded for the lifetime of the process instead of
+// repeatedly calling `dlclose` across concurrent or sequential encoder probes.
+// Unloading a static-FFmpeg DSO with worker threads on Android's Bionic linker
+// can race with active probes or leave global state half-torn-down.
+static PRORES_API: OnceLock<std::result::Result<ProresApi, String>> = OnceLock::new();
+
+fn load_symbol<T: Copy>(handle: *mut c_void, name: &'static [u8]) -> Result<T> {
+    let pointer = unsafe { libc::dlsym(handle, name.as_ptr().cast()) };
+    ensure!(
+        !pointer.is_null(),
+        "missing Android ProRes entry point {}",
+        String::from_utf8_lossy(name)
+    );
+    // Every use supplies the C signature for the named exported function.
+    Ok(unsafe { std::mem::transmute_copy(&pointer) })
+}
+
+fn prores_api() -> Result<ProresApi> {
+    PRORES_API
+        .get_or_init(|| {
+            (|| -> Result<ProresApi> {
+                let pointer = unsafe {
+                    libc::dlopen(
+                        c"libphitkc_prores.so".as_ptr(),
+                        libc::RTLD_NOW | libc::RTLD_LOCAL,
+                    )
+                };
+                let handle = std::ptr::NonNull::new(pointer)
+                    .context("Android ProRes encoder library is unavailable")?
+                    .as_ptr();
+                Ok(ProresApi {
+                    open: load_symbol(handle, b"phitkc_prores_open\0")?,
+                    close: load_symbol(handle, b"phitkc_prores_close\0")?,
+                    frame: load_symbol(handle, b"phitkc_prores_frame\0")?,
+                    audio: load_symbol(handle, b"phitkc_prores_audio\0")?,
+                    finish: load_symbol(handle, b"phitkc_prores_finish\0")?,
+                })
+            })()
+            .map_err(|error| error.to_string())
+        })
+        .as_ref()
+        .copied()
+        .map_err(|message| anyhow!("{message}"))
 }
 
 pub(super) struct Writer {
-    _library: Library,
     encoder: *mut c_void,
     close: Close,
     frame: Frame,
@@ -117,22 +149,7 @@ impl Writer {
         profile: ProresProfile,
         transfer: Option<Transfer>,
     ) -> Result<Self> {
-        let pointer = unsafe {
-            libc::dlopen(
-                c"libphitkc_prores.so".as_ptr(),
-                libc::RTLD_NOW | libc::RTLD_LOCAL,
-            )
-        };
-        let library = Library(
-            std::ptr::NonNull::new(pointer)
-                .context("Android ProRes encoder library is unavailable")?
-                .as_ptr(),
-        );
-        let open: Open = library.symbol(b"phitkc_prores_open\0")?;
-        let close = library.symbol(b"phitkc_prores_close\0")?;
-        let frame = library.symbol(b"phitkc_prores_frame\0")?;
-        let audio = library.symbol(b"phitkc_prores_audio\0")?;
-        let finish = library.symbol(b"phitkc_prores_finish\0")?;
+        let api = prores_api()?;
         ensure!(!path.exists(), "output already exists: {}", path.display());
         let path = CString::new(path.as_os_str().as_bytes())?;
         let mut encoder = null_mut();
@@ -143,7 +160,7 @@ impl Writer {
         };
         status(
             unsafe {
-                open(
+                (api.open)(
                     path.as_ptr(),
                     width.try_into()?,
                     height.try_into()?,
@@ -162,12 +179,11 @@ impl Writer {
             "Android ProRes encoder returned no handle"
         );
         Ok(Self {
-            _library: library,
             encoder,
-            close,
-            frame,
-            audio,
-            finish,
+            close: api.close,
+            frame: api.frame,
+            audio: api.audio,
+            finish: api.finish,
             fps,
             rate,
             frame_bytes: width as usize * height as usize * if color == 0 { 4 } else { 8 },

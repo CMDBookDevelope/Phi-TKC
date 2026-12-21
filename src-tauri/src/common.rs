@@ -1,6 +1,7 @@
 use anyhow::{bail, Result};
 use std::{path::PathBuf, sync::OnceLock};
 
+pub static CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
 pub static CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
 pub static DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
 

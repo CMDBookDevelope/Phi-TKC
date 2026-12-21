@@ -84,7 +84,8 @@ pub mod android_render;
 pub mod android_uri;
 
 use anyhow::{bail, Context, Result};
-use common::{ensure_dir, output_dir, respack_dir, CONFIG_DIR, DATA_DIR};
+use common::{ensure_dir, output_dir, respack_dir, CACHE_DIR, CONFIG_DIR, DATA_DIR};
+#[cfg(not(mobile))]
 use fs4::tokio::AsyncFileExt;
 use gpu_info::get_msaa_sample_counts;
 use macroquad::prelude::set_pc_assets_folder;
@@ -110,6 +111,7 @@ use tauri::{ipc::InvokeError, Manager, State, WindowEvent};
 use tokio::{io::AsyncWriteExt, process::Command};
 
 static ASSET_PATH: OnceLock<PathBuf> = OnceLock::new();
+#[cfg(not(mobile))]
 static LOCK_FILE: OnceLock<tokio::fs::File> = OnceLock::new();
 
 #[inline]
@@ -177,20 +179,33 @@ pub async fn run() -> Result<()> {
     {
         logger::init();
         #[cfg(target_os = "android")]
-        install_panic_logger();
+        {
+            install_panic_logger();
+            // Keep Android Vulkan recording on the primary command buffer before
+            // any worker threads start; Adreno drivers can SIGSEGV on secondary
+            // command buffers inheriting dynamic rendering with MSAA resolve.
+            if std::env::var_os("PRPR_VULKAN_THREADS").is_none() {
+                std::env::set_var("PRPR_VULKAN_THREADS", "1");
+            }
+        }
         mobile_diagnostics::install_panic_hook();
     }
 
-    //dynamic cpu core
-    let num_workers = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4);
-
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(num_workers)
-        .enable_all()
-        .build()?;
-    let _guard = rt.enter();
+    // Mobile entry points already execute inside `tauri::async_runtime::block_on`.
+    // Constructing a nested Tokio runtime there would panic on drop (and abort via
+    // `stop_unwind` with SIGABRT) whenever startup returns early or exits.
+    #[cfg(not(mobile))]
+    let _rt = {
+        let num_workers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(num_workers)
+            .enable_all()
+            .build()?
+    };
+    #[cfg(not(mobile))]
+    let _guard = _rt.enter();
 
     // Android may hand the process argv values it never asked for (and there is no
     // CLI there anyway); dispatching on them could start a render on the UI thread.
@@ -316,40 +331,58 @@ pub async fn run() -> Result<()> {
         .expect("error while running tauri application");
 
     let resolver = app.path();
-    let exe = std::env::current_exe()?;
-    let exe_dir = exe.parent().unwrap();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
 
-    let cache_dir = ensure_dir(
-        resolver
-            .app_cache_dir()
-            .unwrap_or_else(|_| exe_dir.to_owned()),
-    );
-    let lock_file = tokio::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .open(cache_dir.join("app.lock"))
-        .await?;
-    if lock_file.try_lock_exclusive().is_ok() {
-        LOCK_FILE.set(lock_file).unwrap();
-    } else {
-        log::warn!("Lock failed");
+    #[cfg(not(mobile))]
+    let fallback_dir = exe_dir.clone();
+    #[cfg(mobile)]
+    let fallback_dir: Option<PathBuf> = None;
+
+    let cache_dir = resolver
+        .app_cache_dir()
+        .ok()
+        .or_else(|| fallback_dir.clone())
+        .map(ensure_dir);
+    if let Some(dir) = &cache_dir {
+        let _ = CACHE_DIR.set(dir.clone());
+    }
+    #[cfg(not(mobile))]
+    if let Some(cache_dir) = &cache_dir {
+        let lock_file = tokio::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(cache_dir.join("app.lock"))
+            .await?;
+        if lock_file.try_lock_exclusive().is_ok() {
+            let _ = LOCK_FILE.set(lock_file);
+        } else {
+            log::warn!("Lock failed");
+        }
     }
 
-    CONFIG_DIR
-        .set(ensure_dir(
-            resolver
-                .app_config_dir()
-                .unwrap_or_else(|_| exe_dir.to_owned()),
-        ))
-        .unwrap();
-    DATA_DIR
-        .set(ensure_dir(
-            resolver
-                .app_data_dir()
-                .unwrap_or_else(|_| exe_dir.to_owned()),
-        ))
-        .unwrap();
+    if let Some(dir) = resolver
+        .app_config_dir()
+        .ok()
+        .or_else(|| cache_dir.clone())
+        .or_else(|| fallback_dir.clone())
+    {
+        let _ = CONFIG_DIR.set(ensure_dir(dir));
+    } else {
+        log::error!("Failed to resolve application config directory");
+    }
+    if let Some(dir) = resolver
+        .app_data_dir()
+        .ok()
+        .or_else(|| cache_dir.clone())
+        .or_else(|| fallback_dir.clone())
+    {
+        let _ = DATA_DIR.set(ensure_dir(dir));
+    } else {
+        log::error!("Failed to resolve application data directory");
+    }
 
     // Resolve the renderer's assets. The layout differs per packaging:
     //   1. normal Tauri bundle / deb / rpm / AppImage -> <resource_dir>/assets
@@ -360,8 +393,10 @@ pub async fn run() -> Result<()> {
     //   5. Android -> assets inside the APK are imported by the native renderer.
     let mut candidates: Vec<PathBuf> = Vec::new();
     #[cfg(not(mobile))]
-    if exe_dir.join("assets/ending.mp3").is_file() {
-        candidates.push(exe_dir.join("assets"));
+    if let Some(exe_dir) = &exe_dir {
+        if exe_dir.join("assets/ending.mp3").is_file() {
+            candidates.push(exe_dir.join("assets"));
+        }
     }
     if let Ok(dir) = resolver.resource_dir() {
         candidates.push(dir.join("assets"));
@@ -370,9 +405,11 @@ pub async fn run() -> Result<()> {
     }
     #[cfg(target_os = "linux")]
     candidates.push(PathBuf::from("/usr/lib/ptkc-assets"));
-    candidates.push(exe_dir.join("assets"));
-    #[cfg(target_os = "ios")]
-    candidates.push(exe_dir.to_owned());
+    if let Some(exe_dir) = &exe_dir {
+        candidates.push(exe_dir.join("assets"));
+        #[cfg(target_os = "ios")]
+        candidates.push(exe_dir.to_owned());
+    }
     candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets"));
 
     if let Some(asset_dir) = asset_path::find_renderer_assets(candidates.iter().cloned()) {

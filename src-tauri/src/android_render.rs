@@ -5,7 +5,17 @@ use mobile_hdr::{Transfer, P010};
 mod prores;
 
 pub(crate) fn prores_availability(transfer: Option<Transfer>) -> Result<Vec<&'static str>> {
-    let directory = tempfile::tempdir()?;
+    // Android's default `/data/local/tmp` is not writable by app UIDs; probe in
+    // the app-private cache/data directory when initialized.
+    let directory = if let Some(base) = crate::common::CACHE_DIR
+        .get()
+        .or_else(|| crate::common::DATA_DIR.get())
+    {
+        std::fs::create_dir_all(base)?;
+        tempfile::tempdir_in(base)?
+    } else {
+        tempfile::tempdir()?
+    };
     Ok(prores::PROFILES
         .into_iter()
         .filter(|name| {
@@ -62,6 +72,28 @@ const SAMPLE_RATE: usize = 44100;
 fn render_stage(message: &str) {
     record_render_stage(message);
     debug_log(message);
+}
+
+/// Ensure an active Vulkan offscreen frame is closed if `render_async` exits
+/// early with an error before `finish_offscreen_frame` runs.
+struct OffscreenFrameGuard;
+impl Drop for OffscreenFrameGuard {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            // Never wait on an unsignaled frame fence or submit more GPU work
+            // while unwinding; `Nv12Readback` and `OffscreenContext` teardown
+            // wait for submitted work via `device_wait_idle()`.
+            return;
+        }
+        if let Some(context) = miniquad_context().vulkan_context() {
+            if context.frame_active {
+                context.finish_offscreen_frame();
+            }
+            if context.offscreen {
+                context.wait_offscreen_idle();
+            }
+        }
+    }
 }
 
 pub fn build_conf(width: u32, height: u32) -> Conf {
@@ -521,22 +553,22 @@ async fn render_async(
             fps: 0.0,
         });
         render_stage("rendering first ProRes frames");
+        let _offscreen_guard = OffscreenFrameGuard;
         for frame in 0..frames {
             check_cancel()?;
             *my_time.borrow_mut() = frame as f64 * frame_duration;
+            if frame < skip {
+                if frame != 0 {
+                    main.update()?;
+                }
+                continue;
+            }
             let slot = miniquad_context()
                 .vulkan_context()
                 .unwrap()
                 .begin_offscreen_frame();
             if frame != 0 {
                 main.update()?;
-            }
-            if frame < skip {
-                miniquad_context()
-                    .vulkan_context()
-                    .unwrap()
-                    .finish_offscreen_frame();
-                continue;
             }
             mst_slot.set(slot);
             unsafe { get_internal_gl() }
@@ -703,11 +735,22 @@ async fn render_async(
         fps: 0.0,
     });
     render_stage("rendering first video frames");
+    // Declared after `readback`, `yuvs` and `msts` so any early exit finishes
+    // and waits on in-flight GPU work before staging buffers are destroyed.
+    let _offscreen_guard = OffscreenFrameGuard;
     for frame in 0..frames {
         check_cancel()?;
         let current_frame_time = frame as f64 * frame_duration;
         *my_time.borrow_mut() = current_frame_time;
         let keep = frame >= skip;
+        if !keep {
+            if frame != 0 {
+                let update_start = Instant::now();
+                main.update()?;
+                update_time += update_start.elapsed().as_secs_f64();
+            }
+            continue;
+        }
 
         let wait_start = Instant::now();
         let frame_slot = miniquad_context()
@@ -724,6 +767,9 @@ async fn render_async(
             };
             let time_us = output_index as i64 * 1_000_000 / fps as i64;
             let encode_start = Instant::now();
+            if submitted == 0 {
+                render_stage("submitting first video frame");
+            }
             video_encoder.submit(data, time_us, output_index % keyframe_interval as u64 == 0)?;
             if submitted == 0 {
                 render_stage("encoding video frames");
@@ -785,13 +831,6 @@ async fn render_async(
             main.update()?;
             update_time += update_start.elapsed().as_secs_f64();
         }
-        if !keep {
-            miniquad_context()
-                .vulkan_context()
-                .unwrap()
-                .finish_offscreen_frame();
-            continue;
-        }
 
         mst_slot.set(frame_slot);
         {
@@ -807,13 +846,13 @@ async fn render_async(
             main.scenes.last().and_then(|scene| scene.chart_time()),
             &mut painter,
         );
+        unsafe { get_internal_gl() }.flush();
         scene_render_time += scene_start.elapsed().as_secs_f64();
 
         let read_slot = free_slots.pop().context("frame readback ring exhausted")?;
         let convert_start = Instant::now();
         let submit_start;
         if let Some(hdr) = &mut hdr {
-            unsafe { get_internal_gl() }.flush();
             let ctx = miniquad_context();
             ctx.vulkan_context().unwrap().finish_offscreen_frame();
             rendered
@@ -824,6 +863,9 @@ async fn render_async(
             yuv_convert_time += convert_start.elapsed().as_secs_f64();
             submit_start = Instant::now();
         } else {
+            if frame == skip {
+                render_stage("converting first NV12 frame");
+            }
             let yuv = &yuvs[frame_slot];
             yuv.convert(&rendered);
             yuv_convert_time += convert_start.elapsed().as_secs_f64();
@@ -1108,7 +1150,7 @@ mod yuv_shader {
     pub const VERTEX: &str = r#"#version 450 core
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec2 texcoord;
-layout(location = 2) in vec4 color0;
+layout(location = 2) in uvec4 color0;
 
 layout(set = 0, binding = 0) uniform Uniforms {
     mat4 Projection;
@@ -1224,7 +1266,15 @@ fn parse_bitrate_bps(raw: &str) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::resample_pcm16;
+    use super::{resample_pcm16, yuv_shader};
+
+    #[test]
+    fn yuv_vertex_shader_matches_integer_byte4_color_attribute() {
+        assert!(
+            yuv_shader::VERTEX.contains("layout(location = 2) in uvec4 color0;"),
+            "Vulkan Byte4 vertex attribute requires uvec4 color0"
+        );
+    }
 
     fn samples(values: &[i16]) -> Vec<u8> {
         values.iter().flat_map(|value| value.to_le_bytes()).collect()

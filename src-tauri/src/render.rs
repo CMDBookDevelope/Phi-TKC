@@ -234,6 +234,22 @@ fn query_encoder_availability(
     #[cfg(target_os = "android")]
     {
         use crate::android_render::mobile_hdr::Transfer;
+        use std::sync::{Mutex, OnceLock};
+
+        // Serialize and cache Android encoder probes per color space. Frontend
+        // mounts can request availability repeatedly or concurrently, and
+        // opening overlapping MediaCodec/ProRes probe instances can exhaust or
+        // abort vendor Codec2 drivers.
+        static ANDROID_PROBE_CACHE: OnceLock<
+            Mutex<std::collections::HashMap<ExportColorSpace, std::collections::HashMap<String, Vec<String>>>>,
+        > = OnceLock::new();
+        let mut cache = ANDROID_PROBE_CACHE
+            .get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = cache.get(&color_space) {
+            return Ok(cached.clone());
+        }
         let (codecs, transfer): (&[&str], _) = match color_space {
             ExportColorSpace::Rec2100Pq => (&["hevc"], Some(Transfer::Pq)),
             ExportColorSpace::Rec2100Hlg => (&["hevc"], Some(Transfer::Hlg)),
@@ -244,9 +260,17 @@ fn query_encoder_availability(
                 support.insert(codec.to_owned(), vec![encoder.identity().to_owned()]);
             }
         }
-        for profile in crate::android_render::prores_availability(transfer)? {
-            support.insert(profile.to_owned(), vec!["cpu".to_owned()]);
+        match crate::android_render::prores_availability(transfer) {
+            Ok(profiles) => {
+                for profile in profiles {
+                    support.insert(profile.to_owned(), vec!["cpu".to_owned()]);
+                }
+            }
+            Err(error) => {
+                log::warn!("Android ProRes availability probe failed: {error:#}");
+            }
         }
+        cache.insert(color_space, support.clone());
     }
     #[cfg(target_os = "ios")]
     {
@@ -415,7 +439,7 @@ fn probe_video_encoder_for_color(
     command.status().is_ok_and(|status| status.success())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum ExportColorSpace {
     Srgb,
     Rec709,
@@ -4110,7 +4134,7 @@ mod yuv_shader {
     pub const VERTEX: &str = r#"#version 450 core
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec2 texcoord;
-layout(location = 2) in vec4 color0;
+layout(location = 2) in uvec4 color0;
 
 layout(set = 0, binding = 0) uniform Uniforms {
     mat4 Projection;

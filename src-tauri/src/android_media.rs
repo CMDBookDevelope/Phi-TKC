@@ -5,6 +5,7 @@ use std::{
     fs::File,
     os::{fd::AsRawFd, raw::c_void},
     ptr,
+    sync::OnceLock,
     time::{Duration, Instant},
 };
 
@@ -124,35 +125,64 @@ extern "C" {
     ) -> i32;
 }
 
+type GetNameFn = unsafe extern "C" fn(*mut AMediaCodec, *mut *mut std::os::raw::c_char) -> i32;
+type ReleaseNameFn = unsafe extern "C" fn(*mut AMediaCodec, *mut std::os::raw::c_char);
+
+struct CodecNameApi {
+    get_name: Option<GetNameFn>,
+    release_name: Option<ReleaseNameFn>,
+}
+
+fn codec_name_api() -> &'static CodecNameApi {
+    static API: OnceLock<CodecNameApi> = OnceLock::new();
+    API.get_or_init(|| unsafe {
+        extern "C" {
+            fn dlsym(handle: *mut c_void, symbol: *const std::os::raw::c_char) -> *mut c_void;
+            fn dlopen(filename: *const std::os::raw::c_char, flag: i32) -> *mut c_void;
+        }
+        const RTLD_NOW: i32 = 2;
+        const RTLD_LOCAL: i32 = 0;
+        let handle = dlopen(
+            b"libmediandk.so\0".as_ptr() as *const std::os::raw::c_char,
+            RTLD_NOW | RTLD_LOCAL,
+        );
+        if handle.is_null() {
+            return CodecNameApi {
+                get_name: None,
+                release_name: None,
+            };
+        }
+        let get_sym = dlsym(
+            handle,
+            b"AMediaCodec_getName\0".as_ptr() as *const std::os::raw::c_char,
+        );
+        let release_sym = dlsym(
+            handle,
+            b"AMediaCodec_releaseName\0".as_ptr() as *const std::os::raw::c_char,
+        );
+        CodecNameApi {
+            get_name: (!get_sym.is_null()).then(|| std::mem::transmute(get_sym)),
+            release_name: (!release_sym.is_null()).then(|| std::mem::transmute(release_sym)),
+        }
+    })
+}
+
 fn codec_name(codec: *mut AMediaCodec) -> Option<String> {
     unsafe {
-        let symbol = libc_dlsym(b"AMediaCodec_getName\0".as_ptr() as *const std::os::raw::c_char);
-        if symbol.is_null() {
-            return None;
-        }
-        let get_name: extern "C" fn(*mut AMediaCodec, *mut *mut std::os::raw::c_char) -> i32 =
-            std::mem::transmute(symbol);
+        let api = codec_name_api();
+        let get_name = api.get_name?;
         let mut out: *mut std::os::raw::c_char = ptr::null_mut();
         if get_name(codec, &mut out) != 0 || out.is_null() {
             return None;
         }
         let name = std::ffi::CStr::from_ptr(out).to_string_lossy().into_owned();
-        libc_free(out as *mut c_void);
+        if let Some(release_name) = api.release_name {
+            release_name(codec, out);
+        } else {
+            libc_free(out as *mut c_void);
+        }
         Some(name)
     }
-}
-
-unsafe fn libc_dlsym(name: *const std::os::raw::c_char) -> *mut c_void {
-    extern "C" {
-        fn dlsym(handle: *mut c_void, symbol: *const std::os::raw::c_char) -> *mut c_void;
-        fn dlopen(filename: *const std::os::raw::c_char, flag: i32) -> *mut c_void;
-    }
-    const RTLD_NOW: i32 = 2;
-    let handle = dlopen(b"libmediandk.so\0".as_ptr() as *const std::os::raw::c_char, RTLD_NOW);
-    if handle.is_null() {
-        return ptr::null_mut();
-    }
-    dlsym(handle, name)
 }
 
 unsafe fn libc_free(pointer: *mut c_void) {
@@ -340,45 +370,56 @@ impl Encoder {
     ) -> Result<Self> {
         let (mime_name, candidates, label) = video_codec_for(codec_kind);
         let mime = cstr(mime_name);
-        let format = unsafe { AMediaFormat_new() };
-        if format.is_null() {
-            bail!("failed to allocate the encoder media format")
-        }
-        let key_mime = cstr("mime");
-        let key_width = cstr("width");
-        let key_height = cstr("height");
-        let key_bitrate = cstr("bitrate");
-        let key_fps = cstr("frame-rate");
-        let key_i_frame = cstr("i-frame-interval");
-        let key_color = cstr("color-format");
-        let key_profile = cstr("profile");
-        let key_level = cstr("level");
-        let key_bitrate_mode = cstr("bitrate-mode");
-        unsafe {
-            AMediaFormat_setString(format, key_mime.as_ptr(), mime.as_ptr());
-            AMediaFormat_setInt32(format, key_width.as_ptr(), width as i32);
-            AMediaFormat_setInt32(format, key_height.as_ptr(), height as i32);
-            AMediaFormat_setInt32(format, key_bitrate.as_ptr(), bitrate as i32);
-            AMediaFormat_setInt32(format, key_fps.as_ptr(), fps.max(1) as i32);
-            AMediaFormat_setInt32(format, key_i_frame.as_ptr(), keyframe_interval_seconds.max(1) as i32);
-            if let Some(transfer) = hdr {
-                // Android MediaCodec constants: YCbCrP010, HEVC Main10, BT.2020 and limited range.
-                AMediaFormat_setInt32(format, key_color.as_ptr(), 54);
-                AMediaFormat_setInt32(format, key_profile.as_ptr(), 2);
-                for (key, value) in [
-                    ("color-standard", 6),
-                    ("color-range", 2),
-                    ("color-transfer", hdr_color_transfer(transfer)),
-                ] {
-                    AMediaFormat_setInt32(format, cstr(key).as_ptr(), value);
-                }
-            } else {
-                AMediaFormat_setInt32(format, key_color.as_ptr(), COLOR_FORMAT_SEMI_PLANAR);
-                AMediaFormat_setInt32(format, key_profile.as_ptr(), 1);
-                AMediaFormat_setInt32(format, key_level.as_ptr(), 0x2000);
+        let build_format = |with_hints: bool| -> Result<*mut AMediaFormat> {
+            let format = unsafe { AMediaFormat_new() };
+            if format.is_null() {
+                bail!("failed to allocate the encoder media format")
             }
-            AMediaFormat_setInt32(format, key_bitrate_mode.as_ptr(), 2);
-        }
+            let key_mime = cstr("mime");
+            let key_width = cstr("width");
+            let key_height = cstr("height");
+            let key_bitrate = cstr("bitrate");
+            let key_fps = cstr("frame-rate");
+            let key_i_frame = cstr("i-frame-interval");
+            let key_color = cstr("color-format");
+            let key_profile = cstr("profile");
+            let key_level = cstr("level");
+            let key_bitrate_mode = cstr("bitrate-mode");
+            unsafe {
+                AMediaFormat_setString(format, key_mime.as_ptr(), mime.as_ptr());
+                AMediaFormat_setInt32(format, key_width.as_ptr(), width as i32);
+                AMediaFormat_setInt32(format, key_height.as_ptr(), height as i32);
+                AMediaFormat_setInt32(format, key_bitrate.as_ptr(), bitrate as i32);
+                AMediaFormat_setInt32(format, key_fps.as_ptr(), fps.max(1) as i32);
+                AMediaFormat_setInt32(
+                    format,
+                    key_i_frame.as_ptr(),
+                    keyframe_interval_seconds.max(1) as i32,
+                );
+                if let Some(transfer) = hdr {
+                    // Android MediaCodec constants: YCbCrP010, HEVC Main10, BT.2020 and limited range.
+                    AMediaFormat_setInt32(format, key_color.as_ptr(), 54);
+                    AMediaFormat_setInt32(format, key_profile.as_ptr(), 2);
+                    for (key, value) in [
+                        ("color-standard", 6),
+                        ("color-range", 2),
+                        ("color-transfer", hdr_color_transfer(transfer)),
+                    ] {
+                        AMediaFormat_setInt32(format, cstr(key).as_ptr(), value);
+                    }
+                    AMediaFormat_setInt32(format, key_bitrate_mode.as_ptr(), 2);
+                } else {
+                    AMediaFormat_setInt32(format, key_color.as_ptr(), COLOR_FORMAT_SEMI_PLANAR);
+                    if with_hints {
+                        AMediaFormat_setInt32(format, key_profile.as_ptr(), 1);
+                        AMediaFormat_setInt32(format, key_level.as_ptr(), 0x2000);
+                        AMediaFormat_setInt32(format, key_bitrate_mode.as_ptr(), 2);
+                    }
+                }
+            }
+            Ok(format)
+        };
+        let format = build_format(true)?;
         let mut failures = Vec::new();
         let mut codec = ptr::null_mut();
         let attempts = if hdr.is_some() { candidates.len() + 1 } else { 1 };
@@ -394,11 +435,30 @@ impl Encoder {
                 continue;
             }
             let name = codec_name(candidate).unwrap_or_else(|| label.to_owned());
-            let status = unsafe {
-                let configure = AMediaCodec_configure(
+            let mut configure = unsafe {
+                AMediaCodec_configure(
                     candidate, format, ptr::null_mut(), ptr::null_mut(), CONFIGURE_FLAG_ENCODE,
-                );
-                if configure == 0 { AMediaCodec_start(candidate) } else { configure }
+                )
+            };
+            if configure != 0 && hdr.is_none() {
+                if let Ok(fallback_format) = build_format(false) {
+                    configure = unsafe {
+                        let result = AMediaCodec_configure(
+                            candidate,
+                            fallback_format,
+                            ptr::null_mut(),
+                            ptr::null_mut(),
+                            CONFIGURE_FLAG_ENCODE,
+                        );
+                        AMediaFormat_delete(fallback_format);
+                        result
+                    };
+                }
+            }
+            let status = if configure == 0 {
+                unsafe { AMediaCodec_start(candidate) }
+            } else {
+                configure
             };
             if status == 0 {
                 codec = candidate;
