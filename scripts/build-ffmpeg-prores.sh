@@ -16,8 +16,19 @@ configure_args=(
   --disable-autodetect --disable-gpl --disable-nonfree --disable-version3
   --disable-doc --disable-debug --disable-ffplay --disable-ffprobe
   --disable-shared --enable-static --enable-ffmpeg --enable-vulkan --enable-libzimg
-  --extra-version=Phi-TKC-ProRes --extra-cflags=-DVK_ENABLE_BETA_EXTENSIONS --pkg-config-flags=--static
+  --extra-version=Phi-TKC-ProRes --pkg-config-flags=--static
 )
+# Vulkan-Headers 1.4.370+ removed the provisional VK_KHR_portability_subset
+# macro still referenced by FFmpeg 9.0.2 in libavutil/hwcontext_vulkan.c.
+if ! printf '#define VK_ENABLE_BETA_EXTENSIONS\n#include <vulkan/vulkan.h>\nconst char *x = VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME;\n' \
+    | "${PHI_FFMPEG_CROSS_PREFIX:-}gcc" -fsyntax-only -x c - >/dev/null 2>&1; then
+  cat > "$output/build/vulkan-compat.h" <<'EOF'
+#ifndef VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME
+#define VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME "VK_KHR_portability_subset"
+#endif
+EOF
+  configure_args+=("--extra-cflags=-include vulkan-compat.h")
+fi
 make_target=ffmpeg
 case "$(uname -s)" in
   MINGW*|MSYS*)
