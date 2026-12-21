@@ -4,7 +4,7 @@ version = 3
 
 [[package]]
 name = "Phi-TKC"
-version = "1.5.3"
+version = "1.5.4"
 dependencies = [
  "anyhow",
  "ash 0.38.0+1.3.281",
@@ -5038,7 +5038,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 [[package]]
 name = "prpr"
 version = "0.4.0"
-source = "git+https://github.com/CMDBookDevelope/Phi-TKC-render-lib?branch=render-lib#94717b16ca368d59cfd225950aca411bd5eadf34"
+source = "git+https://github.com/CMDBookDevelope/Phi-TKC-render-lib?branch=render-lib#519e27eef01ca7827c90454342218045caa87f9c"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -5120,7 +5120,7 @@ dependencies = [
 [[package]]
 name = "prpr-avc"
 version = "0.1.0"
-source = "git+https://github.com/CMDBookDevelope/Phi-TKC-render-lib?branch=render-lib#94717b16ca368d59cfd225950aca411bd5eadf34"
+source = "git+https://github.com/CMDBookDevelope/Phi-TKC-render-lib?branch=render-lib#519e27eef01ca7827c90454342218045caa87f9c"
 dependencies = [
  "anyhow",
  "tracing",

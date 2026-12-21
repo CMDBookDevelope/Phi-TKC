@@ -244,6 +244,13 @@ async function chooseChart(folder?: boolean) {
   }
 }
 
+let stepTransitionSeq = 0;
+function waitForPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
+}
+
 async function loadChart(file: string) {
   if (!file) return;
   try {
@@ -265,7 +272,14 @@ async function loadChart(file: string) {
       renderCover.value = null;
     }
     await nextTick();
-    showChartConfig();
+    // Let the newly mounted config card commit its hidden resting frame before
+    // flipping stepIndex, so the very first choose -> config transition runs
+    // smoothly instead of snapping into place.
+    const seq = ++stepTransitionSeq;
+    await waitForPaint();
+    if (!disposed && seq === stepTransitionSeq && chartInfo.value) {
+      showChartConfig();
+    }
   } catch (e) {
     toastError(e);
   } finally {
@@ -278,6 +292,7 @@ function showChartConfig() {
 }
 
 function backToChoose() {
+  stepTransitionSeq++;
   stepIndex.value = 1;
 }
 
@@ -603,6 +618,7 @@ getCurrentWebview()
   .catch((e) => console.error('Failed to register drag-drop listener:', e));
 
 function resetAndGoChoose() {
+  stepTransitionSeq++;
   stepIndex.value = 1;
   chartInfo.value = undefined;
   chartPath.value = '';
@@ -673,7 +689,7 @@ function resetAndGoChoose() {
     <!-- Content area -->
     <main class="render-content">
       <!-- Step 1: Choose (Bookshelf) -->
-      <div class="step-panel" :class="{ 'is-active': step === 'choose', 'is-before': stepIndex > 1 }" :inert="step === 'choose' ? undefined : true">
+      <div class="step-panel choose-panel" :class="{ 'is-active': step === 'choose', 'is-before': stepIndex > 1 }" :inert="step === 'choose' ? undefined : true">
         <div class="clear-glass bookshelf glass" v-glass>
           <div class="glass fluent-glass shelf-label" v-glass>{{ t('steps.choose') }}</div>
           <div class="shelf-row">
@@ -893,6 +909,9 @@ function resetAndGoChoose() {
 .render-container {
   --render-step-duration: 500ms;
   --render-step-ease: cubic-bezier(0.65, 0, 0.35, 1);
+  --render-stage-duration: 440ms;
+  --render-stage-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --render-stage-exit-ease: cubic-bezier(0.4, 0, 0.2, 1);
   --render-top-bar-height: 56px;
   --render-action-height: 80px;
   display: flex;
@@ -913,20 +932,26 @@ function resetAndGoChoose() {
 .render-action-region {
   position: absolute;
   inset-inline: 0;
+  opacity: 0;
   visibility: hidden;
   pointer-events: none;
   transition:
-    transform var(--render-step-duration) var(--render-step-ease),
-    visibility 0s linear var(--render-step-duration);
+    opacity 280ms var(--render-stage-exit-ease),
+    transform 360ms var(--render-stage-ease),
+    visibility 0s linear 360ms;
 }
-.render-top-bar-region { top: 0; z-index: 10; transform: translateY(-100%); }
-.render-action-region { bottom: 0; z-index: 12; transform: translateY(100%); }
+.render-top-bar-region { top: 0; z-index: 10; transform: translate3d(0, -18px, 0); }
+.render-action-region { bottom: 0; z-index: 12; transform: translate3d(0, 18px, 0); }
 .render-top-bar-region.is-active,
 .render-action-region.is-active {
-  transform: none;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
   visibility: visible;
   pointer-events: auto;
-  transition-delay: 0s;
+  transition:
+    opacity 320ms var(--render-stage-ease) 55ms,
+    transform 400ms var(--render-stage-ease) 35ms,
+    visibility 0s linear 0s;
 }
 
 .md3-top-bar {
@@ -1046,13 +1071,6 @@ function resetAndGoChoose() {
   top: var(--render-top-bar-height);
   bottom: var(--render-action-height);
 }
-/* Keep the backdrop root constant while the glass card slides in and out. */
-.chart-config-panel {
-  opacity: 1;
-  transition:
-    transform var(--render-step-duration) var(--render-step-ease),
-    visibility 0s linear var(--render-step-duration);
-}
 .step-panel.is-before { transform: translateX(-100%); }
 .step-panel.is-active {
   opacity: 1;
@@ -1061,6 +1079,96 @@ function resetAndGoChoose() {
   pointer-events: auto;
   transition-delay: 0s;
 }
+
+/* ===== Step 1 <-> Step 2 cohesive depth transition =====
+   Step 1 is a centered vertical bookshelf stack; Step 2 is a centered card
+   framed by the top/bottom bars. Use a vertical depth handoff instead of
+   sliding mismatched edges across each other. */
+.choose-panel {
+  transform: translate3d(0, 20px, 0) scale(0.975);
+  transform-origin: center center;
+  transition:
+    opacity 280ms var(--render-stage-exit-ease),
+    transform 380ms var(--render-stage-ease),
+    visibility 0s linear 380ms;
+}
+.choose-panel.is-before {
+  opacity: 0;
+  transform: translate3d(0, -24px, 0) scale(0.965);
+}
+.choose-panel.is-active {
+  opacity: 1;
+  visibility: visible;
+  transform: translate3d(0, 0, 0) scale(1);
+  transition:
+    opacity 360ms var(--render-stage-ease) 40ms,
+    transform var(--render-stage-duration) var(--render-stage-ease) 20ms,
+    visibility 0s linear 0s;
+}
+.choose-panel .shelf-label,
+.choose-panel .book-card {
+  transition:
+    opacity 280ms var(--render-stage-ease),
+    transform 360ms var(--render-stage-ease),
+    box-shadow 0.3s cubic-bezier(0.65, 0, 0.35, 1);
+}
+.choose-panel.is-before .shelf-label {
+  opacity: 0;
+  transform: translate3d(0, -10px, 0);
+}
+.choose-panel.is-before .book-card {
+  opacity: 0;
+  transform: translate3d(0, -16px, 0);
+}
+.choose-panel.is-active .book-card:nth-child(1) { transition-delay: 40ms; }
+.choose-panel.is-active .book-card:nth-child(2) { transition-delay: 85ms; }
+
+.chart-config-panel {
+  opacity: 0;
+  transform: translate3d(0, 30px, 0) scale(0.97);
+  transform-origin: center top;
+  transition:
+    opacity 260ms var(--render-stage-exit-ease),
+    transform 360ms var(--render-stage-exit-ease),
+    visibility 0s linear 360ms;
+}
+.chart-config-panel.is-before {
+  opacity: 0;
+  transform: translate3d(-100%, 0, 0);
+  transition:
+    opacity var(--render-step-duration) var(--render-step-ease),
+    transform var(--render-step-duration) var(--render-step-ease),
+    visibility 0s linear var(--render-step-duration);
+}
+.chart-config-panel.is-active {
+  opacity: 1;
+  visibility: visible;
+  transform: translate3d(0, 0, 0) scale(1);
+  pointer-events: auto;
+  transition:
+    opacity 340ms var(--render-stage-ease) 45ms,
+    transform var(--render-stage-duration) var(--render-stage-ease) 30ms,
+    visibility 0s linear 0s;
+}
+.chart-config-panel .chart-illustration,
+.chart-config-panel .config-title,
+.chart-config-panel .config-grid {
+  transition:
+    opacity 320ms var(--render-stage-ease),
+    transform 380ms var(--render-stage-ease);
+}
+.chart-config-panel:not(.is-active):not(.is-before) .chart-illustration {
+  opacity: 0;
+  transform: translate3d(-12px, 8px, 0) scale(0.975);
+}
+.chart-config-panel:not(.is-active):not(.is-before) .config-title,
+.chart-config-panel:not(.is-active):not(.is-before) .config-grid {
+  opacity: 0;
+  transform: translate3d(12px, 8px, 0);
+}
+.chart-config-panel.is-active:not(.is-rail) .chart-illustration { transition-delay: 80ms; }
+.chart-config-panel.is-active:not(.is-rail) .config-title { transition-delay: 105ms; }
+.chart-config-panel.is-active:not(.is-rail) .config-grid { transition-delay: 130ms; }
 
 /* ===== Bookshelf (Step 1) ===== */
 .bookshelf {
@@ -1385,7 +1493,7 @@ function resetAndGoChoose() {
 
 .render-container.has-workbench .chart-config-panel {
   /* Only config-to-options changes these insets, moving the same form into
-     the rail; choose-to-config changes only the panel's horizontal transform. */
+     the rail; choose-to-config animates opacity and vertical depth transform. */
   inset: calc(var(--render-top-bar-height) + var(--workbench-gutter)) var(--workbench-gutter)
     calc(52px + 2 * var(--workbench-gutter));
   padding: 3px;
@@ -1393,10 +1501,19 @@ function resetAndGoChoose() {
     left var(--workbench-duration) var(--workbench-ease),
     right var(--workbench-duration) var(--workbench-ease),
     bottom var(--workbench-duration) var(--workbench-ease),
-    transform var(--render-step-duration) var(--render-step-ease),
-    visibility 0s linear var(--render-step-duration);
+    opacity 260ms var(--render-stage-exit-ease),
+    transform 360ms var(--render-stage-exit-ease),
+    visibility 0s linear 360ms;
 }
-.render-container.has-workbench .chart-config-panel.is-active { transition-delay: 0s; }
+.render-container.has-workbench .chart-config-panel.is-active {
+  transition:
+    left var(--workbench-duration) var(--workbench-ease),
+    right var(--workbench-duration) var(--workbench-ease),
+    bottom var(--workbench-duration) var(--workbench-ease),
+    opacity 340ms var(--render-stage-ease) 45ms,
+    transform var(--render-stage-duration) var(--render-stage-ease) 30ms,
+    visibility 0s linear 0s;
+}
 
 .render-container.has-workbench .chart-config-panel.is-rail {
   left: calc(100% - var(--chart-rail-width) - var(--workbench-gutter));
@@ -1516,17 +1633,23 @@ function resetAndGoChoose() {
 .has-workbench .render-action-region > .render-bar-clip { display: contents; }
 .workbench-next {
   opacity: 0;
+  transform: translate3d(0, 14px, 0) scale(0.96);
   visibility: hidden;
   pointer-events: none;
   transition:
-    opacity var(--render-step-duration) var(--render-step-ease),
-    visibility 0s linear var(--render-step-duration);
+    opacity 240ms var(--render-stage-exit-ease),
+    transform 320ms var(--render-stage-exit-ease),
+    visibility 0s linear 320ms;
 }
 .workbench-next.is-active {
   opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
   visibility: visible;
   pointer-events: auto;
-  transition-delay: 0s;
+  transition:
+    opacity 320ms var(--render-stage-ease) 80ms,
+    transform 380ms var(--render-stage-ease) 60ms,
+    visibility 0s linear 0s;
 }
 .render-container.has-workbench .workbench-actions {
   flex-direction: column;
@@ -1563,10 +1686,26 @@ function resetAndGoChoose() {
   .bar-right,
   .workbench-next,
   .step-panel,
+  .choose-panel,
+  .choose-panel .shelf-label,
+  .choose-panel .book-card,
+  .chart-config-panel,
+  .chart-config-panel .chart-illustration,
+  .chart-config-panel .config-title,
+  .chart-config-panel .config-grid,
   .render-container.has-workbench .chart-config-panel,
   .has-workbench .config-card-wrapper,
   .chart-cover-reveal,
   .render-container.has-workbench .workbench-actions { transition: none; }
+  .choose-panel,
+  .choose-panel.is-before,
+  .choose-panel.is-before .shelf-label,
+  .choose-panel.is-before .book-card,
+  .chart-config-panel,
+  .chart-config-panel:not(.is-active):not(.is-before) .chart-illustration,
+  .chart-config-panel:not(.is-active):not(.is-before) .config-title,
+  .chart-config-panel:not(.is-active):not(.is-before) .config-grid,
+  .workbench-next,
   .chart-config-panel.wheel-expanded .config-card-wrapper { transform: none; }
 }
 
