@@ -74,6 +74,18 @@ export interface RenderConfig {
   rhythmFlick?: boolean;
   rhythmSpeed?: number;
   rhythmColors?: [string, string, string] | null;
+  judgmentZoneDisplay?: boolean;
+  judgmentZoneOpacityMin?: number;
+  judgmentZoneOpacityMax?: number;
+  judgmentZoneEarlyBad?: boolean;
+  judgmentZoneEarlyGood?: boolean;
+  judgmentZonePerfect?: boolean;
+  judgmentZoneLateGood?: boolean;
+  judgmentZoneLateBad?: boolean;
+  judgmentZoneTap?: boolean;
+  judgmentZoneHold?: boolean;
+  judgmentZoneDrag?: boolean;
+  judgmentZoneFlick?: boolean;
   flidX: boolean;
   showProgressText: boolean;
   showTimeText: boolean;

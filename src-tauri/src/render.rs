@@ -144,6 +144,19 @@ pub struct RenderConfig {
     pub rhythm_speed: f32,
     /// Exact custom strip colors; None extracts each chart's artwork colors.
     pub rhythm_colors: Option<[String; 3]>,
+    /// Render live judgment zones synchronized with real judgement rules.
+    pub judgment_zone_display: bool,
+    pub judgment_zone_opacity_min: f32,
+    pub judgment_zone_opacity_max: f32,
+    pub judgment_zone_early_bad: bool,
+    pub judgment_zone_early_good: bool,
+    pub judgment_zone_perfect: bool,
+    pub judgment_zone_late_good: bool,
+    pub judgment_zone_late_bad: bool,
+    pub judgment_zone_tap: bool,
+    pub judgment_zone_hold: bool,
+    pub judgment_zone_drag: bool,
+    pub judgment_zone_flick: bool,
 
     pub ui_score: bool,
     pub ui_combo: bool,
@@ -560,6 +573,18 @@ impl Default for RenderConfig {
             rhythm_flick: false,
             rhythm_speed: 1.0,
             rhythm_colors: None,
+            judgment_zone_display: false,
+            judgment_zone_opacity_min: 0.0,
+            judgment_zone_opacity_max: 100.0,
+            judgment_zone_early_bad: true,
+            judgment_zone_early_good: true,
+            judgment_zone_perfect: true,
+            judgment_zone_late_good: true,
+            judgment_zone_late_bad: true,
+            judgment_zone_tap: true,
+            judgment_zone_hold: true,
+            judgment_zone_drag: true,
+            judgment_zone_flick: true,
 
             ffmpeg_thread: false,
 
@@ -634,6 +659,8 @@ impl RenderConfig {
             _ => "chart",
         };
         let background_color = parse_background_color(&self.background_color);
+        let (judgment_zone_opacity_min, judgment_zone_opacity_max) =
+            normalize_judgment_zone_opacity(self.judgment_zone_opacity_min, self.judgment_zone_opacity_max);
         Config {
             aggressive: self.aggressive,
             challenge_color: self.challenge_color.clone(),
@@ -694,9 +721,35 @@ impl RenderConfig {
             rhythm_flick: self.rhythm_flick,
             rhythm_speed: self.rhythm_speed,
             rhythm_colors: self.rhythm_colors.clone(),
+            judgment_zone_display: self.judgment_zone_display,
+            judgment_zone_opacity_min,
+            judgment_zone_opacity_max,
+            judgment_zone_early_bad: self.judgment_zone_early_bad,
+            judgment_zone_early_good: self.judgment_zone_early_good,
+            judgment_zone_perfect: self.judgment_zone_perfect,
+            judgment_zone_late_good: self.judgment_zone_late_good,
+            judgment_zone_late_bad: self.judgment_zone_late_bad,
+            judgment_zone_tap: self.judgment_zone_tap,
+            judgment_zone_hold: self.judgment_zone_hold,
+            judgment_zone_drag: self.judgment_zone_drag,
+            judgment_zone_flick: self.judgment_zone_flick,
             ..Default::default()
         }
     }
+}
+
+pub(crate) fn normalize_judgment_zone_opacity(min: f32, max: f32) -> (f32, f32) {
+    const MIN_GAP: f32 = 10.0;
+    let mut lo = if min.is_finite() { min.clamp(0.0, 100.0) } else { 0.0 };
+    let mut hi = if max.is_finite() { max.clamp(0.0, 100.0) } else { 100.0 };
+    if lo > hi {
+        std::mem::swap(&mut lo, &mut hi);
+    }
+    if hi - lo < MIN_GAP {
+        hi = (lo + MIN_GAP).min(100.0);
+        lo = (hi - MIN_GAP).max(0.0);
+    }
+    (lo, hi)
 }
 
 pub(crate) fn set_background_video_interval(config: &mut Config, fps: u32, skip: u64, frames: u64) {
@@ -4358,6 +4411,21 @@ pub struct CliArgs {
     /// Rhythm timeline flow speed (0.1..10); does not change playback or BPM.
     #[arg(long, default_value_t = 1.0)]
     pub rhythm_speed: f32,
+    /// Render real-time judgment zones synchronized with judgement rules.
+    #[arg(long, default_value_t = false)]
+    pub judgment_zone_display: bool,
+    /// Minimum judgment zone opacity percentage (0..=90, at ±220ms).
+    #[arg(long, default_value_t = 0.0)]
+    pub judgment_zone_opacity_min: f32,
+    /// Maximum judgment zone opacity percentage (10..=100, at 0ms).
+    #[arg(long, default_value_t = 100.0)]
+    pub judgment_zone_opacity_max: f32,
+    /// Judgment tiers to show (comma separated: early-bad,early-good,perfect,late-good,late-bad or none).
+    #[arg(long, default_value = "early-bad,early-good,perfect,late-good,late-bad")]
+    pub judgment_zone_judges: String,
+    /// Note kinds to show judgment zones for (comma separated: tap,hold,drag,flick or none).
+    #[arg(long, default_value = "tap,hold,drag,flick")]
+    pub judgment_zone_notes: String,
 }
 
 /// Enable/disable the requested UI elements.
@@ -4468,6 +4536,42 @@ pub async fn render_cli(args: CliArgs) -> Result<()> {
                 "flick" => config.rhythm_flick = true,
                 "none" if args.rhythm_notes.trim().eq_ignore_ascii_case("none") => {},
                 _ => bail!("unknown rhythm note kind '{kind}'; use tap,drag,hold,flick or none"),
+            }
+        }
+    }
+    config.judgment_zone_display = args.judgment_zone_display;
+    let (jz_min, jz_max) = normalize_judgment_zone_opacity(args.judgment_zone_opacity_min, args.judgment_zone_opacity_max);
+    config.judgment_zone_opacity_min = jz_min;
+    config.judgment_zone_opacity_max = jz_max;
+    if config.judgment_zone_display {
+        config.judgment_zone_early_bad = false;
+        config.judgment_zone_early_good = false;
+        config.judgment_zone_perfect = false;
+        config.judgment_zone_late_good = false;
+        config.judgment_zone_late_bad = false;
+        for tier in args.judgment_zone_judges.split(',').map(str::trim).filter(|tier| !tier.is_empty()) {
+            match tier.to_ascii_lowercase().as_str() {
+                "early-bad" | "early_bad" => config.judgment_zone_early_bad = true,
+                "early-good" | "early_good" => config.judgment_zone_early_good = true,
+                "perfect" => config.judgment_zone_perfect = true,
+                "late-good" | "late_good" => config.judgment_zone_late_good = true,
+                "late-bad" | "late_bad" => config.judgment_zone_late_bad = true,
+                "none" if args.judgment_zone_judges.trim().eq_ignore_ascii_case("none") => {}
+                _ => bail!("unknown judgment zone tier '{tier}'; use early-bad,early-good,perfect,late-good,late-bad or none"),
+            }
+        }
+        config.judgment_zone_tap = false;
+        config.judgment_zone_hold = false;
+        config.judgment_zone_drag = false;
+        config.judgment_zone_flick = false;
+        for kind in args.judgment_zone_notes.split(',').map(str::trim).filter(|kind| !kind.is_empty()) {
+            match kind.to_ascii_lowercase().as_str() {
+                "tap" | "click" => config.judgment_zone_tap = true,
+                "hold" => config.judgment_zone_hold = true,
+                "drag" => config.judgment_zone_drag = true,
+                "flick" => config.judgment_zone_flick = true,
+                "none" if args.judgment_zone_notes.trim().eq_ignore_ascii_case("none") => {}
+                _ => bail!("unknown judgment zone note kind '{kind}'; use tap,hold,drag,flick or none"),
             }
         }
     }

@@ -12,6 +12,13 @@ en:
   rhythm-speed-invalid: Enter a speed from 0.1 to 10.
   rhythm-output: 'Output: {width} × {height}'
   rhythm-canvas: 'Chart canvas: {width} × {height}; bottom strip: {strip}px (width / 10, rounded to an even height).'
+  judgment-zone-display: Judgment Zone Display
+  judgment-zone-description: 'Show real-time touch judgment zones synchronized with judgement timing, priority, and block areas.'
+  judgment-zone-opacity: Zone Opacity
+  judgment-zone-opacity-min: Min
+  judgment-zone-opacity-max: Max
+  judgment-zone-judges: Judgment Types
+  judgment-zone-notes: Note Types
   ffmpeg-preset: Preset
   video-codec: Encoder
   encoder-select: Encoder
@@ -220,6 +227,13 @@ zh-CN:
   rhythm-speed-invalid: 请输入 0.1 到 10 之间的流速。
   rhythm-output: '视频输出：{width} × {height}'
   rhythm-canvas: '谱面画面：{width} × {height}；底栏：{strip}px（宽度的 1/10，取最近偶数）。'
+  judgment-zone-display: 判定区显示
+  judgment-zone-description: 实时显示与真实判定逻辑同步的 2D 判定区域（含旋转、位移、输入优先级抢占与噪域限制）。
+  judgment-zone-opacity: 区域透明度
+  judgment-zone-opacity-min: 最小
+  judgment-zone-opacity-max: 最大
+  judgment-zone-judges: 判定种类
+  judgment-zone-notes: 音符种类
   ffmpeg-preset: 编码预设
   video-codec: 编码器
   encoder-select: 编码器
@@ -429,7 +443,17 @@ import { toast, anyFilter, toastError, RULES } from '@/common';
 import type { HdrHandKey, HdrRhythmKey, HdrUiKey, RenderConfig } from '@/model';
 import { renderAppearance, STEREO_STRENGTH_MAX } from '@/renderAppearance';
 import { RHYTHM_DEFAULTS, RHYTHM_SPEED_MIN, RHYTHM_SPEED_MAX, isRhythmSpeed, withRhythmDefaults, type RhythmColors } from '@/rhythmConfig';
+import {
+  JUDGMENT_ZONE_DEFAULTS,
+  JUDGMENT_ZONE_JUDGE_OPTIONS,
+  JUDGMENT_ZONE_NOTE_OPTIONS,
+  normalizeJudgmentZoneOpacity,
+  withJudgmentZoneDefaults,
+  type JudgmentZoneJudgeKey,
+  type JudgmentZoneNoteKey,
+} from '@/judgmentZoneConfig';
 import TipSwitch from './TipSwitch.vue';
+import JudgmentZoneOpacitySlider from './JudgmentZoneOpacitySlider.vue';
 import RhythmColorPicker from './RhythmColorPicker.vue';
 import PlatformColorPicker from './PlatformColorPicker.vue';
 import { isAndroid, isIpad, isMobile } from '@/platform';
@@ -553,6 +577,21 @@ function toggleRhythmNote(kind: string) {
   rhythmNotes.value = rhythmNotes.value.includes(kind)
     ? rhythmNotes.value.filter((value) => value !== kind)
     : [...rhythmNotes.value, kind];
+}
+const judgmentZoneDisplay = ref(JUDGMENT_ZONE_DEFAULTS.judgmentZoneDisplay);
+const judgmentZoneOpacityMin = ref(JUDGMENT_ZONE_DEFAULTS.judgmentZoneOpacityMin);
+const judgmentZoneOpacityMax = ref(JUDGMENT_ZONE_DEFAULTS.judgmentZoneOpacityMax);
+const judgmentZoneJudges = ref<JudgmentZoneJudgeKey[]>(JUDGMENT_ZONE_JUDGE_OPTIONS.map((item) => item.key));
+const judgmentZoneNotes = ref<JudgmentZoneNoteKey[]>(JUDGMENT_ZONE_NOTE_OPTIONS.map((item) => item.key));
+function toggleJudgmentZoneJudge(kind: JudgmentZoneJudgeKey) {
+  judgmentZoneJudges.value = judgmentZoneJudges.value.includes(kind)
+    ? judgmentZoneJudges.value.filter((value) => value !== kind)
+    : [...judgmentZoneJudges.value, kind];
+}
+function toggleJudgmentZoneNote(kind: JudgmentZoneNoteKey) {
+  judgmentZoneNotes.value = judgmentZoneNotes.value.includes(kind)
+    ? judgmentZoneNotes.value.filter((value) => value !== kind)
+    : [...judgmentZoneNotes.value, kind];
 }
 const fps = ref('60');
 const sampleCount = ref(4);
@@ -1034,6 +1073,7 @@ async function buildConfig(): Promise<RenderConfig | null> {
     return null;
   }
   const challengeIndex = t('challenge-colors').split(',').indexOf(challengeColor.value);
+  const [jzMin, jzMax] = normalizeJudgmentZoneOpacity(judgmentZoneOpacityMin.value, judgmentZoneOpacityMax.value);
   return {
     resolution: [w, h],
     rhythmAnalysis: rhythmAnalysis.value,
@@ -1044,6 +1084,18 @@ async function buildConfig(): Promise<RenderConfig | null> {
     rhythmFlick: rhythmNotes.value.includes('flick'),
     rhythmSpeed: Number(rhythmSpeed.value),
     rhythmColors: rhythmColors.value ? [...rhythmColors.value] : null,
+    judgmentZoneDisplay: judgmentZoneDisplay.value,
+    judgmentZoneOpacityMin: jzMin,
+    judgmentZoneOpacityMax: jzMax,
+    judgmentZoneEarlyBad: judgmentZoneJudges.value.includes('earlyBad'),
+    judgmentZoneEarlyGood: judgmentZoneJudges.value.includes('earlyGood'),
+    judgmentZonePerfect: judgmentZoneJudges.value.includes('perfect'),
+    judgmentZoneLateGood: judgmentZoneJudges.value.includes('lateGood'),
+    judgmentZoneLateBad: judgmentZoneJudges.value.includes('lateBad'),
+    judgmentZoneTap: judgmentZoneNotes.value.includes('tap'),
+    judgmentZoneHold: judgmentZoneNotes.value.includes('hold'),
+    judgmentZoneDrag: judgmentZoneNotes.value.includes('drag'),
+    judgmentZoneFlick: judgmentZoneNotes.value.includes('flick'),
     ffmpegPreset: FFMPEG_PRESET_VALUES[ffmpegPreset.value] ?? ffmpegPreset.value,
     endingLength: parseFloat(endingLength.value),
     disableLoading: disableLoading.value,
@@ -1118,6 +1170,23 @@ function applyConfig(c: RenderConfig) {
     rhythm.rhythmHold ? 'hold' : '',
     rhythm.rhythmFlick ? 'flick' : '',
   ].filter(Boolean);
+  const jz = withJudgmentZoneDefaults(c);
+  judgmentZoneDisplay.value = jz.judgmentZoneDisplay;
+  judgmentZoneOpacityMin.value = jz.judgmentZoneOpacityMin;
+  judgmentZoneOpacityMax.value = jz.judgmentZoneOpacityMax;
+  judgmentZoneJudges.value = ([
+    jz.judgmentZoneEarlyBad ? 'earlyBad' : null,
+    jz.judgmentZoneEarlyGood ? 'earlyGood' : null,
+    jz.judgmentZonePerfect ? 'perfect' : null,
+    jz.judgmentZoneLateGood ? 'lateGood' : null,
+    jz.judgmentZoneLateBad ? 'lateBad' : null,
+  ].filter(Boolean)) as JudgmentZoneJudgeKey[];
+  judgmentZoneNotes.value = ([
+    jz.judgmentZoneTap ? 'tap' : null,
+    jz.judgmentZoneHold ? 'hold' : null,
+    jz.judgmentZoneDrag ? 'drag' : null,
+    jz.judgmentZoneFlick ? 'flick' : null,
+  ].filter(Boolean)) as JudgmentZoneNoteKey[];
   resolution.value = c.resolution.join('x');
   ffmpegPreset.value = FFMPEG_PRESETS.some((x) => x.value === c.ffmpegPreset) ? c.ffmpegPreset : c.ffmpegPreset?.split(' ')[0] || 'medium';
   endingLength.value = String(c.endingLength);
@@ -1618,6 +1687,48 @@ async function replacePreset() {
                 <p v-if="android" class="field-hint hand-opacity-hint">{{ t('hand-opacity-hint') }}</p>
               </template>
             </div>
+            <div class="md3-card glass fluent-glass judgment-zone-card" :class="{ 'option-grid': !android }" v-glass>
+              <TipSwitch v-model="judgmentZoneDisplay" :label="t('judgment-zone-display')" :tooltip="t('judgment-zone-description')" density="compact" color="primary" hide-details />
+              <div v-if="judgmentZoneDisplay" class="rhythm-options">
+                <JudgmentZoneOpacitySlider
+                  v-model:min-value="judgmentZoneOpacityMin"
+                  v-model:max-value="judgmentZoneOpacityMax"
+                  :label="t('judgment-zone-opacity')"
+                  :min-label="t('judgment-zone-opacity-min')"
+                  :max-label="t('judgment-zone-opacity-max')"
+                />
+                <div class="card-label">{{ t('judgment-zone-judges') }}</div>
+                <div class="jz-judge-grid" role="group" :aria-label="t('judgment-zone-judges')">
+                  <button
+                    v-for="item in JUDGMENT_ZONE_JUDGE_OPTIONS"
+                    :key="item.key"
+                    type="button"
+                    class="ui-chip rhythm-note-chip"
+                    :class="{ 'is-on': judgmentZoneJudges.includes(item.key) }"
+                    :aria-pressed="judgmentZoneJudges.includes(item.key)"
+                    @click="toggleJudgmentZoneJudge(item.key)"
+                  >
+                    <v-icon :icon="judgmentZoneJudges.includes(item.key) ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline'" size="16" />
+                    <span>{{ item.label }}</span>
+                  </button>
+                </div>
+                <div class="card-label">{{ t('judgment-zone-notes') }}</div>
+                <div class="rhythm-note-grid" role="group" :aria-label="t('judgment-zone-notes')">
+                  <button
+                    v-for="item in JUDGMENT_ZONE_NOTE_OPTIONS"
+                    :key="item.key"
+                    type="button"
+                    class="ui-chip rhythm-note-chip"
+                    :class="{ 'is-on': judgmentZoneNotes.includes(item.key) }"
+                    :aria-pressed="judgmentZoneNotes.includes(item.key)"
+                    @click="toggleJudgmentZoneNote(item.key)"
+                  >
+                    <v-icon :icon="judgmentZoneNotes.includes(item.key) ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline'" size="16" />
+                    <span>{{ item.label }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
           <!-- HDR -->
           <div v-show="workbench || activeCategory === 'hdr'" class="settings-stack"
@@ -1871,6 +1982,10 @@ async function replacePreset() {
   grid-column: 1 / -1;
   min-inline-size: 0;
 }
+.option-layout .option-grid :is(.jz-opacity-slider, .jz-judge-grid) {
+  grid-column: 1 / -1;
+  min-inline-size: 0;
+}
 .option-layout .option-grid :is(.slider-row, .slider-block, .rhythm-speed-control, .color-picker-row) {
   min-inline-size: 0;
   max-inline-size: 280px;
@@ -2092,6 +2207,11 @@ async function replacePreset() {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
+.jz-judge-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
 .rhythm-note-chip {
   justify-content: center;
   min-height: 42px;
@@ -2114,6 +2234,9 @@ async function replacePreset() {
 }
 @media (max-width: 600px) {
   .rhythm-note-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .jz-judge-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

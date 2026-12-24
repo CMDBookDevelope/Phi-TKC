@@ -1499,6 +1499,22 @@ fn build_config(fields: &HashMap<String, String>) -> RenderConfig {
     config.rhythm_speed = text("rhythm-speed")
         .map(|value| value.parse::<f32>().unwrap_or(f32::NAN))
         .unwrap_or(1.0);
+    config.judgment_zone_display = flag("judgment-zone-display", false);
+    let (jz_min, jz_max) = crate::render::normalize_judgment_zone_opacity(
+        number("judgment-zone-opacity-min").unwrap_or(0.0),
+        number("judgment-zone-opacity-max").unwrap_or(100.0),
+    );
+    config.judgment_zone_opacity_min = jz_min;
+    config.judgment_zone_opacity_max = jz_max;
+    config.judgment_zone_early_bad = flag("judgment-zone-early-bad", true);
+    config.judgment_zone_early_good = flag("judgment-zone-early-good", true);
+    config.judgment_zone_perfect = flag("judgment-zone-perfect", true);
+    config.judgment_zone_late_good = flag("judgment-zone-late-good", true);
+    config.judgment_zone_late_bad = flag("judgment-zone-late-bad", true);
+    config.judgment_zone_tap = flag("judgment-zone-tap", true);
+    config.judgment_zone_hold = flag("judgment-zone-hold", true);
+    config.judgment_zone_drag = flag("judgment-zone-drag", true);
+    config.judgment_zone_flick = flag("judgment-zone-flick", true);
     config.chart_debug = flag("chart-debug", false);
     config.flid_x = flag("flid-x", false);
     config.chart_ratio = number("chart-ratio").unwrap_or(1.0);
@@ -3000,5 +3016,35 @@ mod tests {
         json.as_object_mut().unwrap().remove("rhythmColors");
         let legacy: crate::render::RenderConfig = serde_json::from_value(json).unwrap();
         assert!(legacy.to_config().rhythm_colors.is_none());
+    }
+
+    #[test]
+    fn judgment_zone_multipart_and_opacity_gap_round_trip() {
+        let defaults = build_config(&HashMap::new());
+        assert!(!defaults.judgment_zone_display);
+        assert_eq!(defaults.judgment_zone_opacity_min, 0.0);
+        assert_eq!(defaults.judgment_zone_opacity_max, 100.0);
+        assert!(defaults.judgment_zone_perfect && defaults.judgment_zone_tap);
+
+        let fields = HashMap::from([
+            ("judgment-zone-display".into(), "true".into()),
+            ("judgment-zone-opacity-min".into(), "96".into()),
+            ("judgment-zone-opacity-max".into(), "98".into()),
+            ("judgment-zone-early-bad".into(), "false".into()),
+            ("judgment-zone-drag".into(), "false".into()),
+        ]);
+        let config = build_config(&fields);
+        assert!(config.judgment_zone_display);
+        assert_eq!(config.judgment_zone_opacity_min, 90.0);
+        assert_eq!(config.judgment_zone_opacity_max, 100.0);
+        assert!(!config.judgment_zone_early_bad);
+        assert!(config.judgment_zone_perfect);
+        assert!(!config.judgment_zone_drag);
+        let renderer = config.to_config();
+        assert!(renderer.judgment_zone_display);
+        assert_eq!(renderer.judgment_zone_opacity_min, 90.0);
+        assert_eq!(renderer.judgment_zone_opacity_max, 100.0);
+        assert!(!renderer.judgment_zone_early_bad);
+        assert!(!renderer.judgment_zone_drag);
     }
 }
