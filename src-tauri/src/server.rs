@@ -1499,6 +1499,12 @@ fn build_config(fields: &HashMap<String, String>) -> RenderConfig {
     config.rhythm_speed = text("rhythm-speed")
         .map(|value| value.parse::<f32>().unwrap_or(f32::NAN))
         .unwrap_or(1.0);
+    if let Some((tw, th)) = text("rhythm-target-resolution").and_then(|res| {
+        let (w, h) = res.split_once(['x', 'X'])?;
+        Some((w.trim().parse().ok()?, h.trim().parse().ok()?))
+    }) {
+        config.rhythm_target_resolution = Some((tw, th));
+    }
     config.judgment_zone_display = flag("judgment-zone-display", false);
     let (jz_min, jz_max) = crate::render::normalize_judgment_zone_opacity(
         number("judgment-zone-opacity-min").unwrap_or(0.0),
@@ -3046,5 +3052,24 @@ mod tests {
         assert_eq!(renderer.judgment_zone_opacity_max, 100.0);
         assert!(!renderer.judgment_zone_early_bad);
         assert!(!renderer.judgment_zone_drag);
+    }
+
+    #[test]
+    fn rhythm_target_resolution_derives_chart_canvas_and_keeps_total_output() {
+        let fields = HashMap::from([
+            ("resolution".into(), "1280x720".into()),
+            ("rhythm-analysis".into(), "true".into()),
+            ("rhythm-target-resolution".into(), "1920x1080".into()),
+        ]);
+        let config = build_config(&fields);
+        assert_eq!(config.rhythm_target_resolution, Some((1920, 1080)));
+        assert_eq!(config.canvas_resolution().unwrap(), (1920, 888));
+        assert_eq!(config.output_resolution().unwrap(), (1920, 1080));
+
+        let too_short = HashMap::from([
+            ("rhythm-analysis".into(), "true".into()),
+            ("rhythm-target-resolution".into(), "1920x200".into()),
+        ]);
+        assert!(build_config(&too_short).canvas_resolution().is_err());
     }
 }

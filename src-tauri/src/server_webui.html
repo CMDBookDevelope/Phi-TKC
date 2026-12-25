@@ -617,6 +617,33 @@
                 <div class="row"><span id="label-no-effect">关闭背景特效</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-no-effect" name="no-effect" /><i></i></label></div>
                 <div class="row"><span id="label-no-double-hint">关闭双押提示线</span><label class="switch"><input type="checkbox" role="switch" aria-labelledby="label-no-double-hint" name="no-double-hint" /><i></i></label></div>
               </div>
+              <div class="card option-group glass fluent-glass">
+                <h2>判定区显示</h2>
+                <div class="row"><span id="jzDisplayLabel">判定区显示</span><label class="switch"><input type="checkbox" name="judgment-zone-display" role="switch" aria-labelledby="jzDisplayLabel" /><i></i></label></div>
+                <div id="jzOptions" class="rhythm-options" hidden>
+                  <label class="field"><span>区域透明度 — 最小：<output id="jzMinOut">0</output>%</span>
+                    <input type="range" name="judgment-zone-opacity-min" id="jzMinInput" min="0" max="100" step="1" value="0" />
+                  </label>
+                  <label class="field"><span>区域透明度 — 最大：<output id="jzMaxOut">100</output>%</span>
+                    <input type="range" name="judgment-zone-opacity-max" id="jzMaxInput" min="0" max="100" step="1" value="100" />
+                  </label>
+                  <p class="hint" id="jzJudgesLabel">判定种类</p>
+                  <div class="rhythm-choices" role="group" aria-labelledby="jzJudgesLabel">
+                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-early-bad" checked /> Early-Bad</label>
+                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-early-good" checked /> Early-Good</label>
+                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-perfect" checked /> Perfect</label>
+                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-late-good" checked /> Late-Good</label>
+                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-late-bad" checked /> Late-Bad</label>
+                  </div>
+                  <p class="hint" id="jzNotesLabel">音符种类</p>
+                  <div class="rhythm-choices" role="group" aria-labelledby="jzNotesLabel">
+                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-tap" checked /> Tap</label>
+                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-hold" checked /> Hold</label>
+                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-drag" checked /> Drag</label>
+                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-flick" checked /> Flick</label>
+                  </div>
+                </div>
+              </div>
             </section>
             <section class="settings-stack" id="category-player" data-settings="player" aria-labelledby="category-heading-player">
               <h3 id="category-heading-player">玩家与界面</h3>
@@ -660,35 +687,12 @@
                     <input type="number" name="rhythm-speed" min="0.1" max="10" step="any" value="1.0" inputmode="decimal" aria-describedby="rhythmSpeedHint" />
                   </label>
                   <p id="rhythmSpeedHint" class="hint">流速越高，时间线移动越快，音符间距越大。仅影响底栏，不改变 BPM 节拍时间或谱面播放速度。</p>
+                  <label class="field"><span>目标分辨率</span>
+                    <input type="text" name="rhythm-target-resolution" placeholder="如 1920x1080（留空按上方分辨率）" />
+                  </label>
+                  <p class="hint">填写后将作为整体输出分辨率，禁用第一页分辨率输入框，并自动倒推谱面分辨率。</p>
                 </div>
                 <p id="rhythmOutput" class="hint" role="status"></p>
-              </div>
-              <div class="card option-group glass fluent-glass">
-                <h2>判定区显示</h2>
-                <div class="row"><span id="jzDisplayLabel">判定区显示</span><label class="switch"><input type="checkbox" name="judgment-zone-display" role="switch" aria-labelledby="jzDisplayLabel" /><i></i></label></div>
-                <div id="jzOptions" class="rhythm-options" hidden>
-                  <label class="field"><span>区域透明度 — 最小：<output id="jzMinOut">0</output>%</span>
-                    <input type="range" name="judgment-zone-opacity-min" id="jzMinInput" min="0" max="100" step="1" value="0" />
-                  </label>
-                  <label class="field"><span>区域透明度 — 最大：<output id="jzMaxOut">100</output>%</span>
-                    <input type="range" name="judgment-zone-opacity-max" id="jzMaxInput" min="0" max="100" step="1" value="100" />
-                  </label>
-                  <p class="hint" id="jzJudgesLabel">判定种类</p>
-                  <div class="rhythm-choices" role="group" aria-labelledby="jzJudgesLabel">
-                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-early-bad" checked /> Early-Bad</label>
-                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-early-good" checked /> Early-Good</label>
-                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-perfect" checked /> Perfect</label>
-                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-late-good" checked /> Late-Good</label>
-                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-late-bad" checked /> Late-Bad</label>
-                  </div>
-                  <p class="hint" id="jzNotesLabel">音符种类</p>
-                  <div class="rhythm-choices" role="group" aria-labelledby="jzNotesLabel">
-                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-tap" checked /> Tap</label>
-                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-hold" checked /> Hold</label>
-                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-drag" checked /> Drag</label>
-                    <label class="rhythm-choice"><input type="checkbox" name="judgment-zone-flick" checked /> Flick</label>
-                  </div>
-                </div>
               </div>
             </section>
             <section class="settings-stack" id="category-debug" data-settings="debug" aria-labelledby="category-heading-debug">
@@ -1452,6 +1456,8 @@ import { extractMainColor } from '/theme-color.js';
     'judgment-zone-tap', 'judgment-zone-hold', 'judgment-zone-drag', 'judgment-zone-flick',
   ];
   const rhythmSpeedInput = form.elements.namedItem('rhythm-speed');
+  const resolutionInput = form.elements.namedItem('resolution');
+  const rhythmTargetResInput = form.elements.namedItem('rhythm-target-resolution');
   const chartDim = $('chartDim');
   chartDim.addEventListener('input', () => { $('chartDimValue').value = chartDim.value + '%'; });
   if (!desktopLayout) $('chartHint').textContent = '点按上方区域上传谱面。';
@@ -1460,14 +1466,29 @@ import { extractMainColor } from '/theme-color.js';
     $('rhythmOptions').hidden = !enabled;
     rhythmSpeedInput.disabled = !enabled;
     rhythmSpeedInput.required = enabled;
+    rhythmTargetResInput.disabled = !enabled;
+    const targetText = enabled ? rhythmTargetResInput.value.trim() : '';
+    const hasTarget = targetText.length > 0;
+    resolutionInput.disabled = hasTarget;
     $('rhythmEmpty').hidden = rhythmKeys.slice(1).some(key => form.elements.namedItem(key).checked);
-    const [width, height] = form.elements.namedItem('resolution').value.split(/x/i).map(Number);
-    const strip = enabled ? Math.round(width / 20) * 2 : 0;
-    $('rhythmOutput').textContent = width && height ? `视频输出：${width} × ${height + strip}` + (enabled
-      ? `；谱面画面：${width} × ${height}；底栏：${strip}px（宽度的 1/10，取最近偶数）。`
-      : '') : '';
+    if (hasTarget) {
+      const [tw, th] = targetText.split(/x/i).map(Number);
+      const strip = tw ? Math.max(2, Math.floor((tw + 10) / 20) * 2) : 0;
+      const chartH = th - strip;
+      $('rhythmOutput').textContent = tw && th && chartH >= 16 && tw % 2 === 0 && th % 2 === 0
+        ? `视频输出：${tw} × ${th}；谱面画面：${tw} × ${chartH}；底栏：${strip}px（由目标分辨率倒推）。`
+        : '请输入有效的偶数目标分辨率（宽x高），且高度需高于底栏至少 16px。';
+    } else {
+      const [width, height] = resolutionInput.value.split(/x/i).map(Number);
+      const strip = enabled && width ? Math.max(2, Math.floor((width + 10) / 20) * 2) : 0;
+      $('rhythmOutput').textContent = width && height ? `视频输出：${width} × ${height + strip}` + (enabled
+        ? `；谱面画面：${width} × ${height}；底栏：${strip}px（宽度的 1/10，取最近偶数）。`
+        : '') : '';
+    }
   }
   [...rhythmKeys, 'resolution'].forEach(key => form.elements.namedItem(key).addEventListener('change', updateRhythmOptions));
+  rhythmTargetResInput.addEventListener('input', updateRhythmOptions);
+  rhythmTargetResInput.addEventListener('change', updateRhythmOptions);
   updateRhythmOptions();
   const jzMinInput = $('jzMinInput');
   const jzMaxInput = $('jzMaxInput');

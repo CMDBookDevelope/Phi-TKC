@@ -144,6 +144,9 @@ pub struct RenderConfig {
     pub rhythm_speed: f32,
     /// Exact custom strip colors; None extracts each chart's artwork colors.
     pub rhythm_colors: Option<[String; 3]>,
+    /// Optional target total output resolution when rhythm analysis is enabled.
+    /// When set, the chart canvas height is derived as `target_height - strip_height`.
+    pub rhythm_target_resolution: Option<(u32, u32)>,
     /// Render live judgment zones synchronized with real judgement rules.
     pub judgment_zone_display: bool,
     pub judgment_zone_opacity_min: f32,
@@ -573,6 +576,7 @@ impl Default for RenderConfig {
             rhythm_flick: false,
             rhythm_speed: 1.0,
             rhythm_colors: None,
+            rhythm_target_resolution: None,
             judgment_zone_display: false,
             judgment_zone_opacity_min: 0.0,
             judgment_zone_opacity_max: 100.0,
@@ -641,6 +645,24 @@ impl RenderConfig {
     }
 
     pub fn canvas_resolution(&self) -> Result<(u32, u32)> {
+        if self.rhythm_analysis {
+            if let Some((width, total_height)) = self.rhythm_target_resolution {
+                if width < 16 || total_height < 16 || width > i32::MAX as u32 || total_height > i32::MAX as u32 {
+                    bail!("rhythm target resolution must be at least 16x16 and fit the renderer viewport (got {width}x{total_height})");
+                }
+                if width % 2 != 0 || total_height % 2 != 0 {
+                    bail!("rhythm target resolution must use even dimensions for video encoding (got {width}x{total_height})");
+                }
+                let strip_height = (((width as u64 + 10) / 20) * 2).max(2);
+                if (total_height as u64) < strip_height + 16 {
+                    bail!(
+                        "rhythm target resolution height {total_height} must be at least {}px to fit the chart and {strip_height}px rhythm strip",
+                        strip_height + 16
+                    );
+                }
+                return Ok((width, (total_height as u64 - strip_height) as u32));
+            }
+        }
         let (width, height) = self.resolution;
         if width < 16 || height < 16 || width > i32::MAX as u32 || height > i32::MAX as u32 {
             bail!("resolution must be at least 16x16 and fit the renderer viewport (got {width}x{height})");
@@ -4411,6 +4433,9 @@ pub struct CliArgs {
     /// Rhythm timeline flow speed (0.1..10); does not change playback or BPM.
     #[arg(long, default_value_t = 1.0)]
     pub rhythm_speed: f32,
+    /// Optional target total output resolution (WIDTHxHEIGHT) when rhythm analysis is enabled.
+    #[arg(long)]
+    pub rhythm_target_resolution: Option<String>,
     /// Render real-time judgment zones synchronized with judgement rules.
     #[arg(long, default_value_t = false)]
     pub judgment_zone_display: bool,
@@ -4523,6 +4548,15 @@ pub async fn render_cli(args: CliArgs) -> Result<()> {
     config.rhythm_analysis = args.rhythm_analysis;
     config.rhythm_auto_bpm = args.rhythm_auto_bpm;
     config.rhythm_speed = args.rhythm_speed;
+    if let Some(target) = args.rhythm_target_resolution.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let (tw, th) = target
+            .split_once(['x', 'X'])
+            .context("rhythm target resolution must be WIDTHxHEIGHT, e.g. 1920x1080")?;
+        config.rhythm_target_resolution = Some((
+            tw.parse().context("invalid rhythm target resolution width")?,
+            th.parse().context("invalid rhythm target resolution height")?,
+        ));
+    }
     if config.rhythm_analysis {
         config.rhythm_tap = false;
         config.rhythm_drag = false;

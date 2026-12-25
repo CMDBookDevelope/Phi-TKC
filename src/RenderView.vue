@@ -186,6 +186,10 @@ const router = useRouter();
 const steps = ['choose', 'config', 'options', 'render'];
 const stepIndex = ref(1),
   step = computed(() => steps[stepIndex.value - 1]);
+const previousStep = ref('choose');
+watch(step, (_next, prev) => {
+  if (prev) previousStep.value = prev;
+});
 watch(stepIndex, (index) => { renderStepIndex.value = index > 1 ? index - 2 : null; }, { immediate: true });
 onUnmounted(() => {
   renderStepIndex.value = null;
@@ -272,6 +276,9 @@ async function loadChart(file: string) {
       renderCover.value = null;
     }
     await nextTick();
+    // Clear the parsing overlay first so it does not cover or stall the
+    // Step 1 -> Step 2 transition frames.
+    parsingChart.value = false;
     // Let the newly mounted config card commit its hidden resting frame before
     // flipping stepIndex, so the very first choose -> config transition runs
     // smoothly instead of snapping into place.
@@ -715,6 +722,8 @@ function resetAndGoChoose() {
       <section class="step-panel chart-config-panel" :class="{
         'is-active': chartConfigActive,
         'is-before': stepIndex > 2 && !workbenchActive,
+        'from-choose': step === 'config' && previousStep === 'choose',
+        'is-horizontal-return': step === 'config' && previousStep === 'options' && !workbenchEnabled,
         'is-rail': workbenchActive,
         'wheel-expanded': workbenchActive && wheelExpanded,
       }" :inert="chartConfigActive ? undefined : true">
@@ -907,9 +916,9 @@ function resetAndGoChoose() {
 
 <style scoped>
 .render-container {
-  --render-step-duration: 500ms;
-  --render-step-ease: cubic-bezier(0.65, 0, 0.35, 1);
-  --render-stage-duration: 440ms;
+  --render-step-duration: 380ms;
+  --render-step-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --render-stage-duration: 400ms;
   --render-stage-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --render-stage-exit-ease: cubic-bezier(0.4, 0, 0.2, 1);
   --render-top-bar-height: 56px;
@@ -1150,6 +1159,12 @@ function resetAndGoChoose() {
     transform var(--render-stage-duration) var(--render-stage-ease) 30ms,
     visibility 0s linear 0s;
 }
+.chart-config-panel.is-active.is-horizontal-return {
+  transition:
+    opacity var(--render-step-duration) var(--render-step-ease) 0s,
+    transform var(--render-step-duration) var(--render-step-ease) 0s,
+    visibility 0s linear 0s;
+}
 .chart-config-panel .chart-illustration,
 .chart-config-panel .config-title,
 .chart-config-panel .config-grid {
@@ -1166,9 +1181,9 @@ function resetAndGoChoose() {
   opacity: 0;
   transform: translate3d(12px, 8px, 0);
 }
-.chart-config-panel.is-active:not(.is-rail) .chart-illustration { transition-delay: 80ms; }
-.chart-config-panel.is-active:not(.is-rail) .config-title { transition-delay: 105ms; }
-.chart-config-panel.is-active:not(.is-rail) .config-grid { transition-delay: 130ms; }
+.chart-config-panel.is-active.from-choose:not(.is-rail) .chart-illustration { transition-delay: 60ms; }
+.chart-config-panel.is-active.from-choose:not(.is-rail) .config-title { transition-delay: 85ms; }
+.chart-config-panel.is-active.from-choose:not(.is-rail) .config-grid { transition-delay: 110ms; }
 
 /* ===== Bookshelf (Step 1) ===== */
 .bookshelf {
@@ -1485,9 +1500,9 @@ function resetAndGoChoose() {
   --workbench-gutter: clamp(12px, 2vw, 24px);
   --chart-rail-width: clamp(240px, 36%, 340px);
   --workbench-action-height: 116px;
-  --workbench-duration: 300ms;
-  --workbench-ease: cubic-bezier(0.65, 0, 0.35, 1);
-  --workbench-ease-in: cubic-bezier(0.55, 0.055, 0.675, 0.19);
+  --workbench-duration: 380ms;
+  --workbench-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --workbench-exit: cubic-bezier(0.4, 0, 0.2, 1);
   position: relative;
 }
 
@@ -1614,12 +1629,19 @@ function resetAndGoChoose() {
 }
 
 .render-container.has-workbench .workbench-options {
-  /* ConfigView controls its own delayed entrance. Keep its frame stable. */
+  /* Keep the outer panel opaque while ConfigView animates its own wheel and
+     settings column in and out; delay visibility hide until exit completes. */
   inset: calc(var(--render-top-bar-height) + var(--workbench-gutter)) calc(var(--chart-rail-width) + var(--workbench-gutter))
     var(--workbench-gutter) 0;
   padding: 0;
-  transition: none;
+  opacity: 1;
   transform: none;
+  transition: visibility 0s linear 280ms;
+}
+.render-container.has-workbench .workbench-options.is-active {
+  visibility: visible;
+  pointer-events: auto;
+  transition: visibility 0s linear 0s;
 }
 
 .render-container.has-workbench .workbench-actions,
@@ -1657,16 +1679,23 @@ function resetAndGoChoose() {
   padding: 0;
   height: auto;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
-  transform: translateX(calc(100% + var(--workbench-gutter)));
+  transform: translate3d(24px, 0, 0);
   transition:
-    transform var(--workbench-duration) var(--workbench-ease-in),
-    opacity var(--workbench-duration) var(--workbench-ease-in);
+    transform 260ms var(--workbench-exit),
+    opacity 220ms var(--workbench-exit),
+    visibility 0s linear 260ms;
 }
 .render-container.has-workbench .workbench-actions.is-docked {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
-  transform: translateX(0);
+  transform: translate3d(0, 0, 0);
+  transition:
+    transform var(--workbench-duration) var(--workbench-ease) 40ms,
+    opacity 320ms var(--workbench-ease) 40ms,
+    visibility 0s linear 0s;
 }
 /* Anchor the existing preset drawer inside the viewport on the right side. */
 .workbench-actions :deep(.preset-drawer) {

@@ -10,6 +10,11 @@ en:
   rhythm-speed: Speed
   rhythm-speed-hint: 'Higher speed moves the timeline faster and spreads notes farther apart. Only the bottom strip changes; BPM timing and chart playback speed stay the same.'
   rhythm-speed-invalid: Enter a speed from 0.1 to 10.
+  rhythm-target-resolution: Target Resolution
+  rhythm-target-resolution-placeholder: 'e.g. 1920x1080 (leave empty to use Output resolution)'
+  rhythm-target-resolution-hint: 'Uses this as the total output resolution, disables the Output resolution field, and derives the chart height automatically.'
+  rhythm-target-resolution-invalid: 'Enter even dimensions WIDTHxHEIGHT (at least 16px taller than the bottom strip).'
+  rhythm-target-resolution-locked: 'Controlled by Rhythm Analysis Target Resolution'
   rhythm-output: 'Output: {width} × {height}'
   rhythm-canvas: 'Chart canvas: {width} × {height}; bottom strip: {strip}px (width / 10, rounded to an even height).'
   judgment-zone-display: Judgment Zone Display
@@ -225,6 +230,11 @@ zh-CN:
   rhythm-speed: 流速
   rhythm-speed-hint: 流速越高，时间线移动越快，音符间距越大。仅影响底栏，不改变 BPM 节拍时间或谱面播放速度。
   rhythm-speed-invalid: 请输入 0.1 到 10 之间的流速。
+  rhythm-target-resolution: 目标分辨率
+  rhythm-target-resolution-placeholder: '如 1920x1080（留空则使用第一页分辨率）'
+  rhythm-target-resolution-hint: '填写后将作为整体输出分辨率，禁用第一页分辨率输入框，并自动倒推谱面分辨率。'
+  rhythm-target-resolution-invalid: '请输入有效的偶数分辨率（宽x高），且高度需至少比底栏高 16px。'
+  rhythm-target-resolution-locked: '已由节奏解析的「目标分辨率」控制'
   rhythm-output: '视频输出：{width} × {height}'
   rhythm-canvas: '谱面画面：{width} × {height}；底栏：{strip}px（宽度的 1/10，取最近偶数）。'
   judgment-zone-display: 判定区显示
@@ -442,7 +452,17 @@ import { VForm } from 'vuetify/components';
 import { toast, anyFilter, toastError, RULES } from '@/common';
 import type { HdrHandKey, HdrRhythmKey, HdrUiKey, RenderConfig } from '@/model';
 import { renderAppearance, STEREO_STRENGTH_MAX } from '@/renderAppearance';
-import { RHYTHM_DEFAULTS, RHYTHM_SPEED_MIN, RHYTHM_SPEED_MAX, isRhythmSpeed, withRhythmDefaults, type RhythmColors } from '@/rhythmConfig';
+import {
+  RHYTHM_DEFAULTS,
+  RHYTHM_SPEED_MIN,
+  RHYTHM_SPEED_MAX,
+  deriveChartResolutionFromTarget,
+  isRhythmSpeed,
+  parseEvenResolution,
+  rhythmStripHeight,
+  withRhythmDefaults,
+  type RhythmColors,
+} from '@/rhythmConfig';
 import {
   JUDGMENT_ZONE_DEFAULTS,
   JUDGMENT_ZONE_JUDGE_OPTIONS,
@@ -563,14 +583,32 @@ const rhythmAutoBpm = ref(RHYTHM_DEFAULTS.rhythmAutoBpm);
 const rhythmSpeed = ref(RHYTHM_DEFAULTS.rhythmSpeed);
 const rhythmColors = ref<RhythmColors | null>(null);
 const rhythmColorRevision = ref(0);
+const rhythmTargetResolution = ref<string | null>('');
+const rhythmTargetText = computed(() => (rhythmTargetResolution.value ?? '').trim());
+const resolutionLockedByRhythm = computed(
+  () => rhythmAnalysis.value && rhythmTargetText.value.length > 0,
+);
+const rhythmTargetResolutionRule = (value: unknown) => {
+  const text = typeof value === 'string' ? value.trim() : '';
+  if (!text) return true;
+  const parsed = parseEvenResolution(text);
+  if (!parsed) return t('rhythm-target-resolution-invalid');
+  return deriveChartResolutionFromTarget(parsed[0], parsed[1]) !== null || t('rhythm-target-resolution-invalid');
+};
 const rhythmSpeedRule = (value: unknown) => isRhythmSpeed(value) || t('rhythm-speed-invalid');
 const rhythmNotes = ref(['tap', 'hold']);
 const rhythmNoteTypes = ['tap', 'drag', 'hold', 'flick'];
 const rhythmDimensions = computed(() => {
+  if (resolutionLockedByRhythm.value) {
+    const parsed = parseEvenResolution(rhythmTargetText.value);
+    if (!parsed) return null;
+    return deriveChartResolutionFromTarget(parsed[0], parsed[1]);
+  }
   if (typeof resolution.value !== 'string') return null;
-  const [width, height] = resolution.value.split(/x/i).map(Number);
-  if (![width, height].every((value) => Number.isInteger(value) && value >= 16 && value % 2 === 0)) return null;
-  const strip = Math.round(width / 20) * 2;
+  const parsed = parseEvenResolution(resolution.value);
+  if (!parsed) return null;
+  const [width, height] = parsed;
+  const strip = rhythmStripHeight(width);
   return { width, height, strip, outputHeight: height + strip };
 });
 function toggleRhythmNote(kind: string) {
@@ -947,22 +985,22 @@ function setWheelExpanded(expanded: boolean) {
   wheelExpanded.value = expanded;
   emit('wheel-expanded', expanded);
 }
-function activateWorkbench(initial = false) {
+function activateWorkbench() {
   if (entranceFrame !== undefined) cancelAnimationFrame(entranceFrame);
   if (!workbenchRequested.value) {
     workbenchVisible.value = false;
     workbenchScroll.cancelScroll();
     setWheelExpanded(false);
-  } else if (initial) {
-    // A workbench mounted in Options first needs to paint the start pose.
+  } else {
+    // Commit the hidden resting pose on the active layer before toggling
+    // `is-stage-two` so both first-mount and repeat stage-1 -> stage-2 entries
+    // run their CSS transition smoothly instead of snapping.
     entranceFrame = requestAnimationFrame(() => {
       entranceFrame = requestAnimationFrame(() => { workbenchVisible.value = true; });
     });
-  } else {
-    workbenchVisible.value = true;
   }
 }
-onMounted(() => { if (workbenchRequested.value) activateWorkbench(true); });
+onMounted(() => { if (workbenchRequested.value) activateWorkbench(); });
 watch(workbenchRequested, () => activateWorkbench());
 onUnmounted(() => {
   if (entranceFrame !== undefined) cancelAnimationFrame(entranceFrame);
@@ -1063,10 +1101,26 @@ async function buildConfig(): Promise<RenderConfig | null> {
     toast(t('background-video-required'), 'error');
     return null;
   }
-  const [w, h] = resolution.value.split(/x/i).map(Number);
-  if (!Number.isInteger(w) || !Number.isInteger(h) || w < 16 || h < 16 || w % 2 !== 0 || h % 2 !== 0) {
-    toast(t('rules.resolution'), 'error');
-    return null;
+  let w: number;
+  let h: number;
+  let resolvedTargetResolution: [number, number] | null = null;
+  if (resolutionLockedByRhythm.value) {
+    const parsedTarget = parseEvenResolution(rhythmTargetText.value);
+    const derived = parsedTarget ? deriveChartResolutionFromTarget(parsedTarget[0], parsedTarget[1]) : null;
+    if (!parsedTarget || !derived) {
+      toast(t('rhythm-target-resolution-invalid'), 'error');
+      return null;
+    }
+    w = derived.width;
+    h = derived.height;
+    resolvedTargetResolution = [parsedTarget[0], parsedTarget[1]];
+  } else {
+    const parsed = parseEvenResolution(resolution.value);
+    if (!parsed) {
+      toast(t('rules.resolution'), 'error');
+      return null;
+    }
+    [w, h] = parsed;
   }
   if (!supportsAudioFormat(audioFormat.value)) {
     toast(t('lossless-audio-unavailable'), 'error');
@@ -1084,6 +1138,7 @@ async function buildConfig(): Promise<RenderConfig | null> {
     rhythmFlick: rhythmNotes.value.includes('flick'),
     rhythmSpeed: Number(rhythmSpeed.value),
     rhythmColors: rhythmColors.value ? [...rhythmColors.value] : null,
+    rhythmTargetResolution: resolvedTargetResolution,
     judgmentZoneDisplay: judgmentZoneDisplay.value,
     judgmentZoneOpacityMin: jzMin,
     judgmentZoneOpacityMax: jzMax,
@@ -1164,6 +1219,7 @@ function applyConfig(c: RenderConfig) {
   rhythmAutoBpm.value = rhythm.rhythmAutoBpm;
   rhythmSpeed.value = rhythm.rhythmSpeed;
   rhythmColors.value = rhythm.rhythmColors;
+  rhythmTargetResolution.value = rhythm.rhythmTargetResolution ? rhythm.rhythmTargetResolution.join('x') : '';
   rhythmNotes.value = [
     rhythm.rhythmTap ? 'tap' : '',
     rhythm.rhythmDrag ? 'drag' : '',
@@ -1357,12 +1413,17 @@ async function replacePreset() {
                 <OptionCombobox
                   v-model="resolution"
                   :items="RESOLUTIONS"
-                  :rules="[RULES.non_empty, RULES.resolution]"
+                  :rules="resolutionLockedByRhythm ? [] : [RULES.non_empty, RULES.resolution]"
+                  :disabled="resolutionLockedByRhythm"
+                  :hint="android && resolutionLockedByRhythm ? t('rhythm-target-resolution-locked') : undefined"
+                  :persistent-hint="android && resolutionLockedByRhythm"
+                  :hide-details="android && resolutionLockedByRhythm ? false : true"
                   :label="t('resolution')"
                   density="compact"
                   variant="outlined"
-                  hide-details />
+                  />
               </div>
+              <p v-if="!android && resolutionLockedByRhythm" class="field-hint">{{ t('rhythm-target-resolution-locked') }}</p>
               <div class="field-row two-col">
                 <OptionTextField v-model="fps" :rules="[RULES.positiveInt]" :label="t('fps')" density="compact" variant="outlined" hide-details />
                 <OptionSelect
@@ -1572,6 +1633,48 @@ async function replacePreset() {
                 <TipSwitch v-model="appearance.hitEffectEnabled" :label="t('hit-effect-enabled')" density="compact" color="primary" />
               </div>
             </div>
+            <div class="md3-card glass fluent-glass judgment-zone-card" :class="{ 'option-grid': !android }" v-glass>
+              <TipSwitch v-model="judgmentZoneDisplay" :label="t('judgment-zone-display')" :tooltip="t('judgment-zone-description')" density="compact" color="primary" hide-details />
+              <div v-if="judgmentZoneDisplay" class="rhythm-options">
+                <JudgmentZoneOpacitySlider
+                  v-model:min-value="judgmentZoneOpacityMin"
+                  v-model:max-value="judgmentZoneOpacityMax"
+                  :label="t('judgment-zone-opacity')"
+                  :min-label="t('judgment-zone-opacity-min')"
+                  :max-label="t('judgment-zone-opacity-max')"
+                />
+                <div class="card-label">{{ t('judgment-zone-judges') }}</div>
+                <div class="jz-judge-grid" role="group" :aria-label="t('judgment-zone-judges')">
+                  <button
+                    v-for="item in JUDGMENT_ZONE_JUDGE_OPTIONS"
+                    :key="item.key"
+                    type="button"
+                    class="ui-chip rhythm-note-chip"
+                    :class="{ 'is-on': judgmentZoneJudges.includes(item.key) }"
+                    :aria-pressed="judgmentZoneJudges.includes(item.key)"
+                    @click="toggleJudgmentZoneJudge(item.key)"
+                  >
+                    <v-icon :icon="judgmentZoneJudges.includes(item.key) ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline'" size="16" />
+                    <span>{{ item.label }}</span>
+                  </button>
+                </div>
+                <div class="card-label">{{ t('judgment-zone-notes') }}</div>
+                <div class="rhythm-note-grid" role="group" :aria-label="t('judgment-zone-notes')">
+                  <button
+                    v-for="item in JUDGMENT_ZONE_NOTE_OPTIONS"
+                    :key="item.key"
+                    type="button"
+                    class="ui-chip rhythm-note-chip"
+                    :class="{ 'is-on': judgmentZoneNotes.includes(item.key) }"
+                    :aria-pressed="judgmentZoneNotes.includes(item.key)"
+                    @click="toggleJudgmentZoneNote(item.key)"
+                  >
+                    <v-icon :icon="judgmentZoneNotes.includes(item.key) ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline'" size="16" />
+                    <span>{{ item.label }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
             <div class="md3-card glass fluent-glass" :class="{ 'option-grid': !android }" v-glass>
               <div class="card-label">{{ t('section.ui') }}</div>
               <OptionSelect v-model="backgroundMode" :items="backgroundOptions" :label="t('background-type')"
@@ -1658,9 +1761,21 @@ async function replacePreset() {
                     hide-details density="compact" />
                   <p v-if="android" class="field-hint">{{ t('rhythm-speed-hint') }}</p>
                 </div>
+                <div class="field-row">
+                  <OptionTextField
+                    v-model="rhythmTargetResolution"
+                    :label="t('rhythm-target-resolution')"
+                    :placeholder="t('rhythm-target-resolution-placeholder')"
+                    :rules="[rhythmTargetResolutionRule]"
+                    clearable
+                    density="compact"
+                    variant="outlined"
+                    hide-details="auto" />
+                </div>
+                <p v-if="android" class="field-hint">{{ t('rhythm-target-resolution-hint') }}</p>
                 <RhythmColorPicker v-model="rhythmColors" :chart-path="chartPath" :chart-label="chartLabel"
                   :chart-cover="chartCover" :revision="rhythmColorRevision" />
-                <div v-if="android && rhythmDimensions" class="rhythm-size" aria-live="polite">
+                <div v-if="(android || resolutionLockedByRhythm) && rhythmDimensions" class="rhythm-size" aria-live="polite">
                   <span class="rhythm-output">{{ t('rhythm-output', { width: rhythmDimensions.width, height: rhythmDimensions.outputHeight }) }}</span>
                   <p class="field-hint">{{ t('rhythm-canvas', rhythmDimensions) }}</p>
                 </div>
@@ -1686,48 +1801,6 @@ async function replacePreset() {
                 </fieldset>
                 <p v-if="android" class="field-hint hand-opacity-hint">{{ t('hand-opacity-hint') }}</p>
               </template>
-            </div>
-            <div class="md3-card glass fluent-glass judgment-zone-card" :class="{ 'option-grid': !android }" v-glass>
-              <TipSwitch v-model="judgmentZoneDisplay" :label="t('judgment-zone-display')" :tooltip="t('judgment-zone-description')" density="compact" color="primary" hide-details />
-              <div v-if="judgmentZoneDisplay" class="rhythm-options">
-                <JudgmentZoneOpacitySlider
-                  v-model:min-value="judgmentZoneOpacityMin"
-                  v-model:max-value="judgmentZoneOpacityMax"
-                  :label="t('judgment-zone-opacity')"
-                  :min-label="t('judgment-zone-opacity-min')"
-                  :max-label="t('judgment-zone-opacity-max')"
-                />
-                <div class="card-label">{{ t('judgment-zone-judges') }}</div>
-                <div class="jz-judge-grid" role="group" :aria-label="t('judgment-zone-judges')">
-                  <button
-                    v-for="item in JUDGMENT_ZONE_JUDGE_OPTIONS"
-                    :key="item.key"
-                    type="button"
-                    class="ui-chip rhythm-note-chip"
-                    :class="{ 'is-on': judgmentZoneJudges.includes(item.key) }"
-                    :aria-pressed="judgmentZoneJudges.includes(item.key)"
-                    @click="toggleJudgmentZoneJudge(item.key)"
-                  >
-                    <v-icon :icon="judgmentZoneJudges.includes(item.key) ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline'" size="16" />
-                    <span>{{ item.label }}</span>
-                  </button>
-                </div>
-                <div class="card-label">{{ t('judgment-zone-notes') }}</div>
-                <div class="rhythm-note-grid" role="group" :aria-label="t('judgment-zone-notes')">
-                  <button
-                    v-for="item in JUDGMENT_ZONE_NOTE_OPTIONS"
-                    :key="item.key"
-                    type="button"
-                    class="ui-chip rhythm-note-chip"
-                    :class="{ 'is-on': judgmentZoneNotes.includes(item.key) }"
-                    :aria-pressed="judgmentZoneNotes.includes(item.key)"
-                    @click="toggleJudgmentZoneNote(item.key)"
-                  >
-                    <v-icon :icon="judgmentZoneNotes.includes(item.key) ? 'mdi-checkbox-marked' : 'mdi-checkbox-blank-outline'" size="16" />
-                    <span>{{ item.label }}</span>
-                  </button>
-                </div>
-              </div>
             </div>
           </div>
           <!-- HDR -->

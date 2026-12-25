@@ -74,6 +74,7 @@ export interface RenderConfig {
   rhythmFlick?: boolean;
   rhythmSpeed?: number;
   rhythmColors?: [string, string, string] | null;
+  rhythmTargetResolution?: [number, number] | null;
   judgmentZoneDisplay?: boolean;
   judgmentZoneOpacityMin?: number;
   judgmentZoneOpacityMax?: number;

@@ -1,6 +1,7 @@
 .config-workbench-body {
   --workbench-ease: cubic-bezier(.65, 0, .35, 1);
-  --workbench-entrance: cubic-bezier(.55, .055, .675, .19);
+  --workbench-entrance: cubic-bezier(0.22, 1, 0.36, 1);
+  --workbench-exit: cubic-bezier(0.4, 0, 0.2, 1);
   --wheel-width: 44px;
   display: grid;
   grid-template-columns: var(--wheel-width) minmax(0, 1fr);
@@ -17,27 +18,31 @@
   min-block-size: 0;
   position: relative;
   z-index: 1;
-  --entry-start: translateX(-100%);
+  --entry-start: translate3d(-32px, 0, 0);
 }
 .config-workbench-body .settings-col {
-  --entry-start: translateY(-14vh);
+  --entry-start: translate3d(0, 22px, 0);
 }
 .config-workbench-body :is(.workbench-wheel-entry, .settings-col) {
   visibility: hidden;
   pointer-events: none;
   opacity: 0;
   transform: var(--entry-start);
+  will-change: opacity, transform;
   transition:
-    opacity 500ms var(--workbench-entrance),
-    transform 500ms var(--workbench-entrance),
-    visibility 0s linear 500ms;
+    opacity 240ms var(--workbench-exit),
+    transform 280ms var(--workbench-exit),
+    visibility 0s linear 280ms;
 }
 .config-workbench-body.is-stage-two :is(.workbench-wheel-entry, .settings-col) {
   visibility: visible;
   pointer-events: auto;
   opacity: 1;
-  transform: none;
-  transition-delay: 0ms;
+  transform: translate3d(0, 0, 0);
+  transition:
+    opacity 320ms var(--workbench-entrance) 40ms,
+    transform 380ms var(--workbench-entrance) 20ms,
+    visibility 0s linear 0s;
 }
 .config-workbench-body .settings-scroll {
   padding: 0 2px 10px;
