@@ -19,6 +19,10 @@ en:
   rhythm-canvas: 'Chart canvas: {width} × {height}; bottom strip: {strip}px (width / 10, rounded to an even height).'
   judgment-zone-display: Judgment Zone Display
   judgment-zone-description: 'Show real-time touch judgment zones synchronized with judgement timing, priority, and block areas.'
+  judgment-zone-sweep-union: Sweep Union
+  judgment-zone-sweep-union-tips: 'Merge moving or rotating Drag strips across their remaining valid window into a single continuous swept area.'
+  challenge-judge: Challenge Mode Judgement (±40ms)
+  challenge-judge-tips: 'Use Phigros Challenge Mode strict timing windows (Tap/Hold 40/90/140ms + 0.5× avg frame time of up to 10 frames, Flick 1.75×P, Drag ±100ms) for both gameplay and judgment zone display.'
   judgment-zone-opacity: Zone Opacity
   judgment-zone-opacity-min: Min
   judgment-zone-opacity-max: Max
@@ -63,6 +67,7 @@ en:
   hdr-rhythm: Rhythm Analysis
   hdr-hand-indicator: Hand Indicator
   hdr-hit-effect: Hit Effects
+  hdr-judgment-zone: Judgment Zone
   hdr-section: HDR Group
   hdr-ui-element: UI Element
   hdr-rhythm-element: Rhythm Element
@@ -239,6 +244,10 @@ zh-CN:
   rhythm-canvas: '谱面画面：{width} × {height}；底栏：{strip}px（宽度的 1/10，取最近偶数）。'
   judgment-zone-display: 判定区显示
   judgment-zone-description: 实时显示与真实判定逻辑同步的 2D 判定区域（含旋转、位移、输入优先级抢占与噪域限制）。
+  judgment-zone-sweep-union: 扫掠并集
+  judgment-zone-sweep-union-tips: 将移动或旋转中的 Drag 实时垂判条沿剩余有效判定窗合并为连续扫掠判定面积。
+  challenge-judge: 课题模式判定（±40ms）
+  challenge-judge-tips: 启用课题模式严判区间（蓝键/长条头 40/90/140ms + 0.5×最近最多10帧平均帧时间，红键 1.75×P，黄键 ±100ms），同步作用于实时游玩判定与判定区显示。
   judgment-zone-opacity: 区域透明度
   judgment-zone-opacity-min: 最小
   judgment-zone-opacity-max: 最大
@@ -283,6 +292,7 @@ zh-CN:
   hdr-rhythm: 节奏解析
   hdr-hand-indicator: 手序标记
   hdr-hit-effect: 打击特效
+  hdr-judgment-zone: 判定区
   hdr-section: HDR 分组
   hdr-ui-element: UI 元素
   hdr-rhythm-element: 节奏元素
@@ -617,6 +627,8 @@ function toggleRhythmNote(kind: string) {
     : [...rhythmNotes.value, kind];
 }
 const judgmentZoneDisplay = ref(JUDGMENT_ZONE_DEFAULTS.judgmentZoneDisplay);
+const judgmentZoneSweepUnion = ref(JUDGMENT_ZONE_DEFAULTS.judgmentZoneSweepUnion);
+const challengeJudge = ref(JUDGMENT_ZONE_DEFAULTS.challengeJudge);
 const judgmentZoneOpacityMin = ref(JUDGMENT_ZONE_DEFAULTS.judgmentZoneOpacityMin);
 const judgmentZoneOpacityMax = ref(JUDGMENT_ZONE_DEFAULTS.judgmentZoneOpacityMax);
 const judgmentZoneJudges = ref<JudgmentZoneJudgeKey[]>(JUDGMENT_ZONE_JUDGE_OPTIONS.map((item) => item.key));
@@ -807,6 +819,7 @@ const hdrSections = computed<Array<{ value: HdrSectionKey; title: string }>>(() 
   { value: 'rhythm', title: t('hdr-rhythm') },
   { value: 'handIndicator', title: t('hdr-hand-indicator') },
   { value: 'hitEffect', title: t('hdr-hit-effect') },
+  { value: 'judgmentZone', title: t('hdr-judgment-zone') },
 ]);
 const hdrUiOptions = computed(() => Object.entries(HDR_UI_LABELS).map(([value, label]) => ({ value, title: t(label) })));
 const hdrRhythmOptions = computed(() => [
@@ -1140,6 +1153,8 @@ async function buildConfig(): Promise<RenderConfig | null> {
     rhythmColors: rhythmColors.value ? [...rhythmColors.value] : null,
     rhythmTargetResolution: resolvedTargetResolution,
     judgmentZoneDisplay: judgmentZoneDisplay.value,
+    judgmentZoneSweepUnion: judgmentZoneSweepUnion.value,
+    challengeJudge: challengeJudge.value,
     judgmentZoneOpacityMin: jzMin,
     judgmentZoneOpacityMax: jzMax,
     judgmentZoneEarlyBad: judgmentZoneJudges.value.includes('earlyBad'),
@@ -1228,6 +1243,8 @@ function applyConfig(c: RenderConfig) {
   ].filter(Boolean);
   const jz = withJudgmentZoneDefaults(c);
   judgmentZoneDisplay.value = jz.judgmentZoneDisplay;
+  judgmentZoneSweepUnion.value = jz.judgmentZoneSweepUnion;
+  challengeJudge.value = jz.challengeJudge;
   judgmentZoneOpacityMin.value = jz.judgmentZoneOpacityMin;
   judgmentZoneOpacityMax.value = jz.judgmentZoneOpacityMax;
   judgmentZoneJudges.value = ([
@@ -1634,8 +1651,12 @@ async function replacePreset() {
               </div>
             </div>
             <div class="md3-card glass fluent-glass judgment-zone-card" :class="{ 'option-grid': !android }" v-glass>
-              <TipSwitch v-model="judgmentZoneDisplay" :label="t('judgment-zone-display')" :tooltip="t('judgment-zone-description')" density="compact" color="primary" hide-details />
+              <div class="switch-grid">
+                <TipSwitch v-model="judgmentZoneDisplay" :label="t('judgment-zone-display')" :tooltip="t('judgment-zone-description')" density="compact" color="primary" hide-details />
+                <TipSwitch v-model="challengeJudge" :label="t('challenge-judge')" :tooltip="t('challenge-judge-tips')" density="compact" color="primary" hide-details />
+              </div>
               <div v-if="judgmentZoneDisplay" class="rhythm-options">
+                <TipSwitch v-model="judgmentZoneSweepUnion" :label="t('judgment-zone-sweep-union')" :tooltip="t('judgment-zone-sweep-union-tips')" density="compact" color="primary" hide-details />
                 <JudgmentZoneOpacitySlider
                   v-model:min-value="judgmentZoneOpacityMin"
                   v-model:max-value="judgmentZoneOpacityMax"

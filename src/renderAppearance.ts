@@ -43,6 +43,7 @@ export function withHdrDefaults(saved?: LegacyHdrSettings): RenderHdrSettings {
       right: hdrLayer(saved?.handIndicator?.right),
     },
     hitEffect: hdrLayer(saved?.hitEffect),
+    judgmentZone: hdrLayer(saved?.judgmentZone),
   };
 }
 

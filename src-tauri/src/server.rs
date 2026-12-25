@@ -1506,6 +1506,8 @@ fn build_config(fields: &HashMap<String, String>) -> RenderConfig {
         config.rhythm_target_resolution = Some((tw, th));
     }
     config.judgment_zone_display = flag("judgment-zone-display", false);
+    config.judgment_zone_sweep_union = flag("judgment-zone-sweep-union", true);
+    config.challenge_judge = flag("challenge-judge", false);
     let (jz_min, jz_max) = crate::render::normalize_judgment_zone_opacity(
         number("judgment-zone-opacity-min").unwrap_or(0.0),
         number("judgment-zone-opacity-max").unwrap_or(100.0),
@@ -3028,12 +3030,16 @@ mod tests {
     fn judgment_zone_multipart_and_opacity_gap_round_trip() {
         let defaults = build_config(&HashMap::new());
         assert!(!defaults.judgment_zone_display);
+        assert!(defaults.judgment_zone_sweep_union);
+        assert!(!defaults.challenge_judge);
         assert_eq!(defaults.judgment_zone_opacity_min, 0.0);
         assert_eq!(defaults.judgment_zone_opacity_max, 100.0);
         assert!(defaults.judgment_zone_perfect && defaults.judgment_zone_tap);
 
         let fields = HashMap::from([
             ("judgment-zone-display".into(), "true".into()),
+            ("judgment-zone-sweep-union".into(), "false".into()),
+            ("challenge-judge".into(), "true".into()),
             ("judgment-zone-opacity-min".into(), "96".into()),
             ("judgment-zone-opacity-max".into(), "98".into()),
             ("judgment-zone-early-bad".into(), "false".into()),
@@ -3041,6 +3047,8 @@ mod tests {
         ]);
         let config = build_config(&fields);
         assert!(config.judgment_zone_display);
+        assert!(!config.judgment_zone_sweep_union);
+        assert!(config.challenge_judge);
         assert_eq!(config.judgment_zone_opacity_min, 90.0);
         assert_eq!(config.judgment_zone_opacity_max, 100.0);
         assert!(!config.judgment_zone_early_bad);
@@ -3048,6 +3056,8 @@ mod tests {
         assert!(!config.judgment_zone_drag);
         let renderer = config.to_config();
         assert!(renderer.judgment_zone_display);
+        assert!(!renderer.judgment_zone_sweep_union);
+        assert!(renderer.challenge_judge);
         assert_eq!(renderer.judgment_zone_opacity_min, 90.0);
         assert_eq!(renderer.judgment_zone_opacity_max, 100.0);
         assert!(!renderer.judgment_zone_early_bad);

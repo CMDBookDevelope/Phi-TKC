@@ -30,6 +30,8 @@ export const JUDGMENT_ZONE_NOTE_OPTIONS: readonly { key: JudgmentZoneNoteKey; la
 
 export const JUDGMENT_ZONE_DEFAULTS = {
   judgmentZoneDisplay: false,
+  judgmentZoneSweepUnion: true,
+  challengeJudge: false,
   judgmentZoneOpacityMin: JUDGMENT_ZONE_OPACITY_MIN,
   judgmentZoneOpacityMax: JUDGMENT_ZONE_OPACITY_MAX,
   judgmentZoneEarlyBad: true,
@@ -94,6 +96,8 @@ export function withJudgmentZoneDefaults(config: RenderConfig): RenderConfig & t
   return {
     ...config,
     judgmentZoneDisplay: config.judgmentZoneDisplay ?? JUDGMENT_ZONE_DEFAULTS.judgmentZoneDisplay,
+    judgmentZoneSweepUnion: config.judgmentZoneSweepUnion ?? JUDGMENT_ZONE_DEFAULTS.judgmentZoneSweepUnion,
+    challengeJudge: config.challengeJudge ?? JUDGMENT_ZONE_DEFAULTS.challengeJudge,
     judgmentZoneOpacityMin: opacityMin,
     judgmentZoneOpacityMax: opacityMax,
     judgmentZoneEarlyBad: config.judgmentZoneEarlyBad ?? JUDGMENT_ZONE_DEFAULTS.judgmentZoneEarlyBad,

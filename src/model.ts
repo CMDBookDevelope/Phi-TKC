@@ -76,6 +76,8 @@ export interface RenderConfig {
   rhythmColors?: [string, string, string] | null;
   rhythmTargetResolution?: [number, number] | null;
   judgmentZoneDisplay?: boolean;
+  judgmentZoneSweepUnion?: boolean;
+  challengeJudge?: boolean;
   judgmentZoneOpacityMin?: number;
   judgmentZoneOpacityMax?: number;
   judgmentZoneEarlyBad?: boolean;
@@ -173,6 +175,7 @@ export interface RenderHdrSettings {
   rhythm: Record<HdrRhythmKey, HdrLayerSettings>;
   handIndicator: Record<HdrHandKey, HdrLayerSettings>;
   hitEffect: HdrLayerSettings;
+  judgmentZone: HdrLayerSettings;
 }
 
 export type HdrRhythmKey = 'metronome' | 'note' | 'value';

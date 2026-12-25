@@ -620,7 +620,9 @@
               <div class="card option-group glass fluent-glass">
                 <h2>判定区显示</h2>
                 <div class="row"><span id="jzDisplayLabel">判定区显示</span><label class="switch"><input type="checkbox" name="judgment-zone-display" role="switch" aria-labelledby="jzDisplayLabel" /><i></i></label></div>
+                <div class="row"><span id="challengeJudgeLabel">课题模式判定（±40ms）</span><label class="switch"><input type="checkbox" name="challenge-judge" role="switch" aria-labelledby="challengeJudgeLabel" /><i></i></label></div>
                 <div id="jzOptions" class="rhythm-options" hidden>
+                  <div class="row"><span id="jzSweepLabel">扫掠并集</span><label class="switch"><input type="checkbox" name="judgment-zone-sweep-union" role="switch" aria-labelledby="jzSweepLabel" checked /><i></i></label></div>
                   <label class="field"><span>区域透明度 — 最小：<output id="jzMinOut">0</output>%</span>
                     <input type="range" name="judgment-zone-opacity-min" id="jzMinInput" min="0" max="100" step="1" value="0" />
                   </label>
@@ -1452,6 +1454,8 @@ import { extractMainColor } from '/theme-color.js';
   const rhythmKeys = ['rhythm-analysis', 'rhythm-tap', 'rhythm-drag', 'rhythm-hold', 'rhythm-flick'];
   const jzCheckKeys = [
     'judgment-zone-display',
+    'judgment-zone-sweep-union',
+    'challenge-judge',
     'judgment-zone-early-bad', 'judgment-zone-early-good', 'judgment-zone-perfect', 'judgment-zone-late-good', 'judgment-zone-late-bad',
     'judgment-zone-tap', 'judgment-zone-hold', 'judgment-zone-drag', 'judgment-zone-flick',
   ];

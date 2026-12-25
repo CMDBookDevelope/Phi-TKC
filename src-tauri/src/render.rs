@@ -149,6 +149,8 @@ pub struct RenderConfig {
     pub rhythm_target_resolution: Option<(u32, u32)>,
     /// Render live judgment zones synchronized with real judgement rules.
     pub judgment_zone_display: bool,
+    pub judgment_zone_sweep_union: bool,
+    pub challenge_judge: bool,
     pub judgment_zone_opacity_min: f32,
     pub judgment_zone_opacity_max: f32,
     pub judgment_zone_early_bad: bool,
@@ -578,6 +580,8 @@ impl Default for RenderConfig {
             rhythm_colors: None,
             rhythm_target_resolution: None,
             judgment_zone_display: false,
+            judgment_zone_sweep_union: true,
+            challenge_judge: false,
             judgment_zone_opacity_min: 0.0,
             judgment_zone_opacity_max: 100.0,
             judgment_zone_early_bad: true,
@@ -744,6 +748,8 @@ impl RenderConfig {
             rhythm_speed: self.rhythm_speed,
             rhythm_colors: self.rhythm_colors.clone(),
             judgment_zone_display: self.judgment_zone_display,
+            judgment_zone_sweep_union: self.judgment_zone_sweep_union,
+            challenge_judge: self.challenge_judge,
             judgment_zone_opacity_min,
             judgment_zone_opacity_max,
             judgment_zone_early_bad: self.judgment_zone_early_bad,
@@ -4439,6 +4445,12 @@ pub struct CliArgs {
     /// Render real-time judgment zones synchronized with judgement rules.
     #[arg(long, default_value_t = false)]
     pub judgment_zone_display: bool,
+    /// Merge moving/rotating Drag strips across their remaining window into a swept union.
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    pub judgment_zone_sweep_union: bool,
+    /// Use Challenge Mode strict timing windows (40/90/140ms + 0.5*avg_frame_dt, Flick 1.75*P, Drag ±100ms).
+    #[arg(long, default_value_t = false)]
+    pub challenge_judge: bool,
     /// Minimum judgment zone opacity percentage (0..=90, at ±220ms).
     #[arg(long, default_value_t = 0.0)]
     pub judgment_zone_opacity_min: f32,
@@ -4574,6 +4586,8 @@ pub async fn render_cli(args: CliArgs) -> Result<()> {
         }
     }
     config.judgment_zone_display = args.judgment_zone_display;
+    config.judgment_zone_sweep_union = args.judgment_zone_sweep_union;
+    config.challenge_judge = args.challenge_judge;
     let (jz_min, jz_max) = normalize_judgment_zone_opacity(args.judgment_zone_opacity_min, args.judgment_zone_opacity_max);
     config.judgment_zone_opacity_min = jz_min;
     config.judgment_zone_opacity_max = jz_max;

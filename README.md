@@ -13,6 +13,7 @@
 - **谱面预览与批量渲染**。导入 `.pez` 等谱面包，预览后可保存渲染预设、提交任务并查看进度。兼容含小数 `linkgroup` 的 RPE 谱面，也能渲染噪域（`blockAreaList`）和受支持的谱面着色器。
 - **桌面与 iPad 工作台**。窗口足够宽时，可用分类转轮切换渲染设置，同时查看谱面封面和信息。支持鼠标滚轮、键盘或触摸操作，窄屏使用紧凑布局。
 - **玩法画面与节奏解析**。可调整流速、音符大小、手序拆分、噪域与游戏 UI 的叠放顺序。节奏解析可在输出画面下方添加同步时间线，显示 BPM、节拍线和所选音符类型。没有 BPM 列表时可尝试从音频估算，时间线流速可独立调整。
+- **判定区显示与课题模式严判**。支持实时渲染与真实判定机制同步的 2D 判定区域（含判定线旋转/位移、Drag 扫掠并集、输入优先级与黄/红键保护、噪域屏蔽以及独立 HDR 图层），并可一键切换标准（宽判）与课题模式（严判）判定区间。
 - **视频与音频导出**。可选 H.264、HEVC、AV1 和 ProRes MOV。HDR 支持 Rec.2100 PQ / HLG 及分层亮度设置，也可使用带 Alpha 的 ProRes 配置导出透明素材。支持 LPCM 和 ALAC 的桌面渲染器可将无损音轨写入 MOV，移动端可连接支持这两种编码的远程服务器。8K、HDR、Alpha 和硬件编码各有平台、驱动及设备限制。
 - **玻璃外观**。在客户端和 WebUI 的设置中，可分别调整玻璃透明度（模糊倍率）与玻璃染色强度。两项范围均为 `0–3`，默认 `1`。
 - **图形与编码加速**。桌面可使用 Vulkan 渲染。Windows 和 Linux 上的 Vulkan ProRes 编码取决于 FFmpeg、驱动和设备探测结果，Apple 平台使用原生媒体管线。桌面可运行 `Phi-TKC --encoder-diagnostics` 查看本机编码能力。
@@ -89,8 +90,33 @@ Phi-TKC -i song.pez -e cpu --no-hw-accel --bitrate-control CBR -b 8000k
 | 输入与输出 | `-i/--input` 必填，`-o/--output` 默认 `output.mp4` |
 | 画幅与质量 | `-r/--resolution` 默认 `1920x1440`，`-f/--fps` 默认 `30`，`-c/--crf` 默认 `20` |
 | 场景与 HUD | `--load`、`-R/--result`、`--ending`、`--ui`、`--hide-ui`、`--ui-above-ba` |
-| 播放和节奏 | `-s/--speed`、`--hand-split`、`--rhythm-analysis`、`--rhythm-auto-bpm`、`--rhythm-notes`、`--rhythm-speed` |
+| 播放和节奏 | `-s/--speed`、`--hand-split`、`--rhythm-analysis`、`--rhythm-auto-bpm`、`--rhythm-notes`、`--rhythm-speed`、`--rhythm-target-resolution` |
+| 判定与判定区 | `--judgment-zone-display`、`--judgment-zone-sweep-union`、`--challenge-judge`、`--judgment-zone-opacity-min/max`、`--judgment-zone-judges`、`--judgment-zone-notes` |
 | 编码与音频 | `--codec`、`-e/--encoder`、`--format`、`--bitrate-control`、`--audio-format`、`--target-audio` |
+
+## 判定机制与判定区说明
+
+Phi-TKC 的游玩判定逻辑与实时判定区渲染严格以 Terrysquid 的[《关于Phigros判定》](https://www.bilibili.com/opus/1226031520301449218)为基准实现：
+
+### 时间判定范围
+
+除黄键为闭区间 `[-D, D]` 外，其余阈值默认均为开区间 `(-t, t)`。课题模式（严判）会统计最近最多 10 帧的平均帧时间 $\overline{t}$，并以 $0.5\overline{t}$ 作为帧率补偿（稳定 60 帧下约 $+8.3\text{ms}$，稳定 120 帧下约 $+4.2\text{ms}$）：
+
+| 音符类型 | 标准判定（宽判） | 课题模式（严判） | 说明 |
+| --- | --- | --- | --- |
+| **Tap（蓝键）** | Perfect `±80ms`<br>Good `±180ms`<br>Bad `±220ms` | Perfect `±(40ms + 0.5t̄)`<br>Good `±(90ms + 0.5t̄)`<br>Bad `±(140ms + 0.5t̄)` | Late 侧在 `+G` 后保留 1 帧 Late Bad；60 帧严判约 `48.3 / 98.3 / 148.3ms`，120 帧约 `44.2 / 94.2 / 144.2ms` |
+| **Hold（长条）** | 头部同 Tap | 头部同 Tap | 无 Bad 判定（Early Bad 提前按住计 Good，Late `+G` 后 1 帧计延迟 Miss）；具备 3 帧抬手保护（`S = 2` 层） |
+| **Drag（黄键）** | `±100ms`（闭区间） | `±100ms`（闭区间） | 宽判与严判一致，仅 Perfect / Miss |
+| **Flick（红键）** | `±140ms`（`1.75 × P`） | `±(1.75 × P)` | 仅 Perfect / Miss；60 帧严判约 `±84.6ms`，120 帧约 `±77.3ms` |
+
+### 空间范围与输入匹配优先级
+
+- **垂直判定宽度**：以 `1 world unit = 屏幕高度 / 10` 为单位；点击匹配（Tap / Hold）空间范围为 `±1.9 world unit`（开区间），黄键（Drag）与红键（Flick）匹配为 `±2.1 world unit`（开区间）。
+- **Bad 边缘缩减**：对偏离中心的点击按 $B' = \max(G,\; B - 0.04 \times \max(|dx_{\text{wu}}| - 0.9,\; 0))$ 缩减 Early Bad 范围。宽判在 `±1.9 world unit` 边缘处 Bad 区间刚好缩减为 `0`（`B' = G`），严判在边缘处仍保留非零 Bad 区间。
+- **匹配优先级与黄/红键保护**：
+  - 候选音符与当前最佳目标的时间差 `≤ 0.01s` 时，Tap / Hold 优先于 Drag / Flick；同类音符比较加权曼哈顿距离 $|dx| + |dy| / 2.2$（更小者优先）。
+  - 时间差 `> 0.01s` 时，距离判定点时间更近者优先。当黄键比后方 Early 蓝键更靠近当前时间至少 `0.01s` 时触发**黄键保护**（消耗本次点击，同一黄键最多触发一次，不影响其自身 Drag 判定）；红键同理可触发**红键保护**且不被点击消耗，可触发多次。
+- **Drag 扫掠并集**：开启「扫掠并集」后，移动或旋转中的 Drag 判定区会沿剩余有效窗 `[t, note.time + 100ms]` 合并为连续扫掠包络面，直观呈现快速扫屏时的实际可判定面积。
 
 ## 源码构建
 
@@ -113,4 +139,5 @@ Vue 前端位于 `src/`，Rust 入口和渲染服务位于 `src-tauri/src/`，�
 
 - Phi-TKC 分叉自 [Winamin/Phi-TK](https://github.com/Winamin/Phi-TK)。独立无头命令行和渲染核心分别维护在 [Phi-TK-cli](https://github.com/CMDBookDevelope/Phi-TK-cli) 和 [Phi-TKC-render-lib](https://github.com/CMDBookDevelope/Phi-TKC-render-lib)。图形框架见 [prpr-macroquad](https://github.com/CMDBookDevelope/prpr-macroquad) 和 [prpr-miniquad](https://github.com/CMDBookDevelope/prpr-miniquad)。
 - 游玩中的噪域（BA / `blockAreaList`）渲染样式与效果逻辑参考并适配自 [Phira-Pro/Phira-Pro](https://github.com/Phira-Pro/Phira-Pro/tree/3572792895ed4bff00b8cfe32860a74b5be70552)，基准源码版本为 [`3572792`](https://github.com/Phira-Pro/Phira-Pro/commit/3572792895ed4bff00b8cfe32860a74b5be70552)。该项目采用 GPL-3.0-only；其完整许可见上游仓库。
+- 游玩判定与判定区时间/空间参数参考自 Terrysquid 的[《关于Phigros判定》](https://www.bilibili.com/opus/1226031520301449218)。
 - 本项目采用 GNU GPL v3，详见 [LICENSE](LICENSE)。部分代码由 AI 辅助编写或修改。
