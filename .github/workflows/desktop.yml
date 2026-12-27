@@ -34,7 +34,7 @@ jobs:
   build:
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.platform }}
-    timeout-minutes: 120
+    timeout-minutes: 1200
     strategy:
       fail-fast: false
       matrix:
