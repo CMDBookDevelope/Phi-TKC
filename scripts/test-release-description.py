@@ -96,6 +96,17 @@ class ReleaseDescriptionTest(unittest.TestCase):
         self.assertIn(f'/commit/{root_sha}) root subject', result)
         self.assertEqual(sum(line.startswith('- [`') for line in result.splitlines()), 261)
 
+    def test_version_changelog_section_is_added_before_generated_commits(self):
+        head = self.commit('docker image')
+        Path('CHANGELOG.md').write_text(
+            '# 更新日志\n\n## 1.5.6\n\n### 新增\n\n- **Docker 镜像**\n\n## 1.5.5\n\n- old\n',
+            encoding='utf-8',
+        )
+        result = render(REPO_URL, '1.5.6', 'v1.5.6-test', head, [])
+        self.assertIn('## 本版更新\n\n### 新增\n\n- **Docker 镜像**', result)
+        self.assertNotIn('- old', result)
+        self.assertLess(result.index('## 本版更新'), result.index('## Changelog'))
+
 
 if __name__ == '__main__':
     unittest.main()

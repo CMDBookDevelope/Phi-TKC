@@ -11,6 +11,7 @@ import subprocess
 
 TEMPLATE = Path(__file__).with_name('release-description.md')
 CHANGELOG_URL = 'https://cmdbookdevelope.github.io/phi-tkc/#/changelog'
+CHANGELOG_FILE = Path('CHANGELOG.md')
 
 
 def git(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -80,6 +81,25 @@ def changelog(repo_url: str, tag: str, target: str, releases: list[dict]) -> str
                       *(entries or ['No new commits.'])])
 
 
+def version_changelog(path: Path, version: str) -> str | None:
+    """Extract the `## <version>` section from CHANGELOG.md, up to the next `## ` heading."""
+    if not path.is_file():
+        return None
+    lines = path.read_text(encoding='utf-8').splitlines()
+    collecting = False
+    section: list[str] = []
+    for line in lines:
+        if line.strip() == f'## {version}':
+            collecting = True
+            continue
+        if collecting and line.startswith('## '):
+            break
+        if collecting:
+            section.append(line)
+    text = '\n'.join(section).strip()
+    return text or None
+
+
 def render(repo_url: str, version: str, tag: str, sha: str, releases: list[dict], existing: bool = False) -> str:
     if git('rev-parse', '--is-shallow-repository').stdout.strip() != 'false':
         raise ValueError('Release changelog requires a full Git checkout (fetch-depth: 0)')
@@ -95,8 +115,11 @@ def render(repo_url: str, version: str, tag: str, sha: str, releases: list[dict]
     elif not existing and target != sha:
         raise ValueError(f'Release tag {tag} already points at a different commit')
     sections = [TEMPLATE.read_text(encoding='utf-8').strip(),
-                f'Source: [`{target[:12]}`]({repo_url}/commit/{target}) · Version `v{version}`.',
-                changelog(repo_url, tag, target, releases)]
+                f'Source: [`{target[:12]}`]({repo_url}/commit/{target}) · Version `v{version}`.']
+    notes = version_changelog(CHANGELOG_FILE, version)
+    if notes:
+        sections.append(f'## 本版更新\n\n{notes}')
+    sections.append(changelog(repo_url, tag, target, releases))
     return '\n\n'.join(sections) + '\n'
 
 

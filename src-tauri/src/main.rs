@@ -59,7 +59,7 @@ fn has_cli_intent(args: &[String]) -> bool {
 fn is_internal(args: &[String]) -> bool {
     matches!(
         args.first().map(String::as_str),
-        Some("render" | "preview" | "server")
+        Some("render" | "preview" | "server" | "--server")
     )
 }
 
@@ -129,10 +129,10 @@ fn main() {
     // Handle help/version before macroquad/miniquad initializes: its startup prints
     // GL_VERSION and the renderer name to stdout, which would corrupt CLI output.
 
-    // `phi-tkc server ...` must not initialise miniquad: it is a pure HTTP process
+    // `Phi-TKC server ...` / `Phi-TKC --server ...` must not initialise miniquad: it is a pure HTTP process
     // that spawns the existing `render` child for each job.
-    if args.first().map(String::as_str) == Some("server") {
-        // Drop the `server` subcommand token: ServerArgs only describes its own flags.
+    if matches!(args.first().map(String::as_str), Some("server" | "--server")) {
+        // Drop the `server` / `--server` token: ServerArgs only describes its own flags.
         let mut argv: Vec<String> = std::env::args().collect();
         if argv.len() > 1 {
             argv.remove(1);
@@ -228,6 +228,7 @@ mod tests {
             (&["--encoder-diagnostics"][..], false),
             (&["-i", "chart.zip"][..], false),
             (&["server", "--port", "1234"][..], false),
+            (&["--server", "--port", "1234"][..], false),
             (&["render", "assets"][..], false),
             (&["preview", "assets"][..], false),
         ] {

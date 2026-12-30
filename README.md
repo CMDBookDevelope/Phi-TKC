@@ -6,7 +6,7 @@
 
 [![下载 Phi-TKC](https://img.shields.io/badge/Download-Latest_Release-blue?style=for-the-badge)](https://github.com/CMDBookDevelope/Phi-TKC/releases/latest)
 
-[中文使用手册](https://cmdbookdevelope.github.io/phi-tkc/) · [版本变更](https://cmdbookdevelope.github.io/phi-tkc/#/changelog) · [功能亮点](#功能亮点) · [快速开始](#快速开始) · [远程渲染](#远程渲染) · [命令行](#命令行) · [源码构建](#源码构建)
+[中文使用手册](https://cmdbookdevelope.github.io/phi-tkc/) · [版本变更](https://cmdbookdevelope.github.io/phi-tkc/#/changelog) · [功能亮点](#功能亮点) · [快速开始](#快速开始) · [Docker 部署](#docker-部署) · [远程渲染](#远程渲染) · [命令行](#命令行) · [源码构建](#源码构建)
 
 ## 功能亮点
 
@@ -28,6 +28,41 @@
 4. 在任务页查看进度。完成后打开本机文件或下载远程结果。
 
 常规诊断日志默认关闭。需要排查故障时，可在设置中管理日志。移动端启动时若检测到上一次崩溃，也可从提示中导出诊断日志。
+
+## Docker 部署
+
+镜像发布在 GitHub Container Registry：`ghcr.io/cmdbookdevelope/phi-tkc:latest`。容器启动时会自动运行 `Phi-TKC --server --host 0.0.0.0`，并暴露渲染服务器的默认端口 `6787`。
+
+一键部署（默认容器名为 `Phi-TKC`）：
+
+```bash
+docker run -d --name Phi-TKC -p 6787:6787 --restart unless-stopped ghcr.io/cmdbookdevelope/phi-tkc:latest
+```
+
+部署后打开 `http://<主机IP>:6787/`，在登录页输入访问令牌。首次启动会自动生成 16 位随机令牌并输出到容器日志，查看初始令牌：
+
+```bash
+docker logs Phi-TKC
+```
+
+只筛选令牌那一行：
+
+```bash
+docker logs Phi-TKC 2>&1 | grep "Generated WebUI access token"
+```
+
+如需自定义固定令牌，可通过 `PHI_TKC_SERVER_TOKEN` 环境变量指定（8–256 位不含空格的可打印 ASCII 字符）：
+
+```bash
+docker run -d --name Phi-TKC -p 6787:6787 -e PHI_TKC_SERVER_TOKEN=your-token-1234 ghcr.io/cmdbookdevelope/phi-tkc:latest
+```
+
+查看运行状态与停止容器：
+
+```bash
+docker ps --filter name=Phi-TKC
+docker stop Phi-TKC
+```
 
 ## 远程渲染
 
