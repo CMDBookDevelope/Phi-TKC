@@ -2,14 +2,14 @@ name: AutoRelease
 
 # One click here = one release with every platform's artifacts.
 #
-# It only dispatches the two build workflows; each of them publishes into the
+# It only dispatches the three build workflows; each of them publishes into the
 # same release because the tag is derived from the version and the commit sha
 # (`v<version>-<short sha>`). Both dispatches below therefore target the same
 # commit, so the second workflow to finish appends to the release created by
 # the first instead of creating a second one.
 #
-# Running Desktop and Mobile by hand works exactly the same way (same commit ->
-# same tag -> one release). This workflow just saves the second click.
+# Running Desktop, Mobile, and Docker by hand works the same way (same commit ->
+# same tag -> one release, plus the GHCR image). This workflow just saves extra clicks.
 on:
   workflow_dispatch:
 
@@ -19,10 +19,10 @@ permissions:
 
 jobs:
   dispatch:
-    name: Dispatch desktop + mobile
+    name: Dispatch desktop + mobile + docker
     runs-on: ubuntu-latest
     steps:
-      - name: Trigger both build workflows
+      - name: Trigger build workflows
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -30,9 +30,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "Dispatching desktop.yml and mobile.yml on ${REF}"
+          echo "Dispatching desktop.yml, mobile.yml, and docker.yml on ${REF}"
           gh workflow run desktop.yml --repo "$REPO" --ref "$REF"
           gh workflow run mobile.yml --repo "$REPO" --ref "$REF"
+          gh workflow run docker.yml --repo "$REPO" --ref "$REF"
 
           sleep 8
           {
